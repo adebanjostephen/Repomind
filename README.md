@@ -1,29 +1,94 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
-## Getting Started
+## Local development setup
 
-First, run the development server:
+The canonical list of environment variables is `.env.example`.
 
-- Run trigger.dev
-- Migrate supabase
-- Vovage api key
-- grok 
+### Prerequisites
+
+- Node.js and npm
+- Docker with Docker Compose
+- Python 3.12 and [uv](https://docs.astral.sh/uv/) for the ingest worker
+- A [Voyage AI](https://www.voyageai.com/) API key
+- Ollama for the local chat fallback, or a Groq API key
+
+The local database, ingest worker, and Next.js app run with Docker Compose
+Postgres and `.env.local`. Optional provider credentials are not required for
+basic local Postgres setup.
+
+### Create the local environment
+
+From a fresh clone:
 
 ```bash
+npm install
+docker compose up -d
+cp .env.example .env.local
+npm run db:migrate
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000). Keep `.env.local` out of
+git; never paste a real key or secret into source control.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+For the Docker Compose database, set the database values in `.env.local` as:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```dotenv
+DATABASE_URL=postgresql://repomind:repomind@127.0.0.1:5432/repomind
+DATABASE_URL_DIRECT=postgresql://repomind:repomind@127.0.0.1:5432/repomind
+```
+
+These are the compose defaults for the local Postgres service, not API keys.
+
+### Credentials and optional services
+
+- **Voyage AI — `VOYAGE_API_KEY` (required for embeddings)**: create an API key
+  in the [Voyage AI dashboard](https://dash.voyageai.com/). Voyage API key
+  setup documentation is available in the
+  [official API key guide](https://docs.voyageai.com/docs/api-key-and-installation).
+- **Groq — `GROQ_API_KEY` (optional locally)**: create an API key in the
+  [Groq Console](https://console.groq.com/keys). When this key is unset, local
+  chat falls back to Ollama. `GROQ_MODEL` has a local default of
+  `llama-3.3-70b-versatile`.
+- **Ollama (local chat fallback)**: install Ollama from the
+  [official download page](https://ollama.com/download) and install/run a model
+  such as `qwen2.5-coder:7b`. The defaults are
+  `OLLAMA_BASE_URL=http://127.0.0.1:11434` and
+  `OLLAMA_MODEL=qwen2.5-coder:7b`.
+- **GitHub — `GITHUB_TOKEN` (optional)**: public repositories can be downloaded
+  without a token, subject to GitHub rate limits. Create a token in
+  [GitHub Developer Settings](https://github.com/settings/personal-access-tokens)
+  and use it when private repository access or higher limits are needed.
+- **Trigger.dev — `TRIGGER_SECRET_KEY` (optional for local worker path)**:
+  create or select a project and API key in the
+  [Trigger.dev dashboard](https://cloud.trigger.dev/). For a local Trigger.dev
+  worker, use the development key in `.env.local`. Without it, local ingest
+  runs through `uv run --directory ingest python main.py` instead. A
+  `TRIGGER_SECRET_KEY` is required for production ingest.
+
+### Hosted and production setup
+
+For hosted PostgreSQL, use a Neon project. Configure a pooled
+`DATABASE_URL` for Next.js and a direct, non-pooled `DATABASE_URL_DIRECT` for
+the Python ingest worker. Create and manage database connection strings in the
+[Neon Console](https://console.neon.tech/); Neon also documents
+[pooled and direct connections](https://neon.com/docs/connect/connection-pooling).
+
+Configure production environment variables separately in Vercel and
+Trigger.dev:
+
+- In [Vercel Project Settings → Environment Variables](https://vercel.com/docs/project-configuration/environment-variables),
+  set hosted `DATABASE_URL`, `DATABASE_URL_DIRECT`, `VOYAGE_API_KEY`,
+  `GROQ_API_KEY` when used, and `TRIGGER_SECRET_KEY` for production ingest.
+  Add `GITHUB_TOKEN` when private repository access is needed.
+- In the [Trigger.dev dashboard](https://cloud.trigger.dev/), configure the
+  Trigger.dev project environment and secrets required by hosted tasks. Use the
+  production key in Vercel; the Trigger.dev environment owns its own copy of
+  task variables such as `DATABASE_URL_DIRECT`, `DATABASE_URL`,
+  `VOYAGE_API_KEY`, and `GITHUB_TOKEN`.
+
+Do not commit production secrets or share Vercel and Trigger.dev copies of
+them through git.
 
 ## Learn More
 
