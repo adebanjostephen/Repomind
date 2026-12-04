@@ -55,22 +55,26 @@ These are the compose defaults for the local Postgres service, not API keys.
   such as `qwen2.5-coder:7b`. The defaults are
   `OLLAMA_BASE_URL=http://127.0.0.1:11434` and
   `OLLAMA_MODEL=qwen2.5-coder:7b`.
-- **GitHub — `GITHUB_TOKEN` (optional)**: public repositories can be downloaded
-  without a token, subject to GitHub rate limits. Create a token in
+- **GitHub — `GITHUB_TOKEN` (optional for public repositories)**: public
+  repositories can be downloaded without a token. Create a token in
   [GitHub Developer Settings](https://github.com/settings/personal-access-tokens)
-  and use it when private repository access or higher limits are needed.
+  and add it to `.env.local` for local private-repository downloads. For hosted
+  ingest, configure it in the Trigger.dev environment.
 - **Trigger.dev — `TRIGGER_SECRET_KEY` (optional for local worker path)**:
   create or select a project and API key in the
-  [Trigger.dev dashboard](https://cloud.trigger.dev/). For a local Trigger.dev
-  worker, use the development key in `.env.local`. Without it, local ingest
-  runs through `uv run --directory ingest python main.py` instead. A
-  `TRIGGER_SECRET_KEY` is required for production ingest.
+  [Trigger.dev dashboard](https://cloud.trigger.dev/). A key alone does not
+  route local ingest through Trigger.dev: set `TRIGGER_DEV_DEV=true` alongside
+  the development key in `.env.local`, then start the local worker with
+  `npx trigger.dev@latest dev`. Without both the key and flag, local ingest
+  uses the direct Python fallback (`uv run --directory ingest python main.py`).
+  Production ingest uses Trigger.dev and requires `TRIGGER_SECRET_KEY`.
 
 ### Hosted and production setup
 
 For hosted PostgreSQL, use a Neon project. Configure a pooled
 `DATABASE_URL` for Next.js and a direct, non-pooled `DATABASE_URL_DIRECT` for
-the Python ingest worker. Create and manage database connection strings in the
+the Python ingest worker and Drizzle migrations. Create and manage database
+connection strings in the
 [Neon Console](https://console.neon.tech/); Neon also documents
 [pooled and direct connections](https://neon.com/docs/connect/connection-pooling).
 
@@ -80,12 +84,11 @@ Trigger.dev:
 - In [Vercel Project Settings → Environment Variables](https://vercel.com/docs/project-configuration/environment-variables),
   set hosted `DATABASE_URL`, `DATABASE_URL_DIRECT`, `VOYAGE_API_KEY`,
   `GROQ_API_KEY` when used, and `TRIGGER_SECRET_KEY` for production ingest.
-  Add `GITHUB_TOKEN` when private repository access is needed.
 - In the [Trigger.dev dashboard](https://cloud.trigger.dev/), configure the
   Trigger.dev project environment and secrets required by hosted tasks. Use the
   production key in Vercel; the Trigger.dev environment owns its own copy of
   task variables such as `DATABASE_URL_DIRECT`, `DATABASE_URL`,
-  `VOYAGE_API_KEY`, and `GITHUB_TOKEN`.
+  `VOYAGE_API_KEY`, and `GITHUB_TOKEN` (for private repository downloads).
 
 Do not commit production secrets or share Vercel and Trigger.dev copies of
 them through git.
