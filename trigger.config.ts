@@ -3,7 +3,7 @@ import { pythonExtension } from "@trigger.dev/python/extension";
 
 export default defineConfig({
   // TODO: replace with your Trigger.dev project ref from the dashboard (proj_...).
-  project: "proj_atqmftbglvgdcwkhiogc",
+  project: "proj_vcgpesdwaeokkqrzssok",
   dirs: ["./trigger"],
   maxDuration: 600,
   retries: {

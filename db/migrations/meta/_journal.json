@@ -22,6 +22,13 @@
       "when": 1791625741912,
       "tag": "0002_premium_punisher",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796488012051,
+      "tag": "0003_ingest_rate_limits",
+      "breakpoints": true
     }
   ]
 }
