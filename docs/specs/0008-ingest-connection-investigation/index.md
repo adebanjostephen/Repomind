@@ -1,7 +1,7 @@
 # 0008. Ingest connection failure investigation
 
 **Date**: 2026-12-05
-**Status**: Root cause confirmed; environment correction pending
+**Status**: Initial database connection issue resolved locally; follow-up dispatch findings are in [spec 0009](../0009-trigger-ingest-dispatch/index.md)
 
 ## Summary
 
@@ -45,30 +45,55 @@ timeout: Job exceeded 10 minute duration limit and was reaped.
 
 ## Findings
 
-- The configured endpoints are reversed relative to the repository's expected
-  contract: the app's `DATABASE_URL` is the direct endpoint, while the
-  worker's `DATABASE_URL_DIRECT` is a pooler endpoint.
+- The app uses `DATABASE_URL`; the worker prefers `DATABASE_URL_DIRECT`.
+  Connection type is determined by the URL value, not by the variable name.
+- At the first investigation, the app's `DATABASE_URL` held the direct host
+  that Node could not resolve, while `DATABASE_URL_DIRECT` held the reachable
+  pooler endpoint used by the successful worker run.
 - The app error's SQL text identifies the failing query, but the underlying
   cause is hostname resolution for `DATABASE_URL`, not the query's 10-minute
   threshold.
 - The worker can complete this repository well below the 10-minute limit when
   run independently using the currently configured worker URL.
+- With the later `.env.local` values, a fresh process can connect through both
+  URLs and execute the `/api/sources` query. The running Next.js server predates
+  those values and therefore must be restarted before its API results can
+  verify the new settings.
 - `trigger/ingest-repo.ts` sets `maxDuration: 600`, and the API stale-job
   reaper also uses a 10-minute threshold. Those limits are unrelated to this
   reproduction because the request never created a job or invoked the worker.
-- No environment file or application source was changed during the
-  investigation.
+- No environment file or application source was changed by the assistant.
+
+## Follow-up: changed local database settings
+
+After the first investigation, the developer changed `.env.local` and reported
+that both routes still returned 500.
+
+1. The updated `DATABASE_URL` and `DATABASE_URL_DIRECT` both point to the same
+   Supabase pooler host on port 6543. The credentials are intentionally not
+   recorded here.
+2. Fresh Node processes connected successfully using both variables. Running
+   the exact read-only query used by `/api/sources` succeeded with each.
+3. The existing Next.js server process started at 19:54 local time, before
+   `.env.local` was last modified at 20:39. Its requests still return 500 for
+   both `/api/ingest` and `/api/sources`. This process has not loaded the
+   updated settings.
+4. At that follow-up check, the database reached by the updated URLs contained
+   zero ingest jobs and zero sources; the earlier successful worker test job
+   was absent. The endpoint/credentials may have selected a different project
+   or branch, or that database may have been reset.
 
 ## Resolution criteria
 
-- Set `DATABASE_URL` to a hostname that the Next.js Node runtime can resolve
-  and connect to. The currently configured `DATABASE_URL_DIRECT` pooler
-  endpoint was reachable and completed the worker run.
-- Keep `DATABASE_URL_DIRECT` pointed at a worker-reachable PostgreSQL endpoint.
-  The value tested here is a transaction-pooler endpoint despite the variable
-  name; it completed this run successfully.
+- Set `DATABASE_URL` to an endpoint reachable from the Next.js app and
+  `DATABASE_URL_DIRECT` to an endpoint reachable from the worker. The current
+  pooler endpoint connected successfully from fresh processes for both roles.
+- Restart the local Next.js server after changing `.env.local`, then verify
+  `GET /api/sources` returns HTTP 200.
 - Verify that `POST /api/ingest` returns HTTP 201, creates exactly one queued
   job, and that the job transitions to `succeeded` with a non-zero chunk count.
+- Confirm the app and worker connection strings target the same intended
+  Supabase project/branch; the host and database name alone do not prove this.
 - Only investigate the Trigger.dev 10-minute execution limit if a job is
   successfully created and the worker itself remains active for that duration.
 

@@ -2,11 +2,13 @@
 
 import concurrent.futures
 import io
+import json
 import os
 import re
 import shutil
 import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -105,6 +107,30 @@ class IngestError(Exception):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+def emit_progress_event(stage: str, event: str, **metrics: float) -> None:
+    if any(
+        not isinstance(value, (int, float)) or isinstance(value, bool)
+        for value in metrics.values()
+    ):
+        raise TypeError("progress metrics must be numeric")
+
+    print(
+        json.dumps(
+            {
+                "type": "repomind_ingest_progress",
+                "stage": stage,
+                "event": event,
+                "metrics": metrics,
+            }
+        ),
+        flush=True,
+    )
+
+
+def _elapsed_ms(started_at: float) -> int:
+    return int((time.monotonic() - started_at) * 1000)
 
 
 def parse_and_validate_github_url(raw_url: str) -> tuple[str, str, str]:
@@ -494,12 +520,28 @@ def generate_embeddings(
 
     # Count tokens exactly, then pack batches under the safe 110k cap (120k is
     # the hard API limit; the headroom absorbs tokenizer/truncation differences).
+    tokenize_started_at = time.monotonic()
+    emit_progress_event("voyage_tokenize", "started", chunk_count=len(texts))
     token_counts = _token_counts(client, texts)
+    emit_progress_event(
+        "voyage_tokenize",
+        "completed",
+        elapsed_ms=_elapsed_ms(tokenize_started_at),
+        chunk_count=len(texts),
+        token_count=sum(token_counts),
+    )
     batches = _split_into_token_aware_batches(
         texts, token_counts, SAFE_EMBEDDING_TOKENS
     )
 
-    for batch in batches:
+    for batch_index, batch in enumerate(batches, start=1):
+        batch_started_at = time.monotonic()
+        batch_metrics = {
+            "batch_index": batch_index,
+            "batch_count": len(batches),
+            "chunk_count": len(batch),
+        }
+        emit_progress_event("voyage_embed_batch", "started", **batch_metrics)
         try:
             result = client.embed(
                 batch,
@@ -512,6 +554,12 @@ def generate_embeddings(
             raise IngestError(
                 "embed_failed", f"Voyage AI embedding generation failed: {err}"
             ) from err
+        emit_progress_event(
+            "voyage_embed_batch",
+            "completed",
+            elapsed_ms=_elapsed_ms(batch_started_at),
+            **batch_metrics,
+        )
 
     return all_embeddings
 
@@ -524,17 +572,33 @@ def get_db_connection():
             "database_error",
             "DATABASE_URL_DIRECT or DATABASE_URL is not configured.",
         )
-    conn = psycopg.connect(db_url)
+    hostname = urlparse(db_url).hostname or ""
+    connection_options = (
+        {"prepare_threshold": None} if "pooler" in hostname.lower() else {}
+    )
+    conn = psycopg.connect(db_url, **connection_options)
     register_vector(conn)
     return conn
 
 
 def process_ingest_job(job_id: str) -> dict[str, Any]:
     """Execute complete ingest pipeline for a job ID."""
+    database_connect_started_at = time.monotonic()
+    emit_progress_event("database_connect", "started")
     conn = get_db_connection()
+    emit_progress_event(
+        "database_connect",
+        "completed",
+        elapsed_ms=_elapsed_ms(database_connect_started_at),
+        database_url_direct_configured=int(
+            bool(os.getenv("DATABASE_URL_DIRECT"))
+        ),
+    )
     temp_dir = tempfile.mkdtemp(prefix="repomind_ingest_")
 
     try:
+        mark_running_started_at = time.monotonic()
+        emit_progress_event("mark_running", "started")
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT id, kind, repo_url, status FROM ingest_jobs WHERE id = %s",
@@ -561,6 +625,11 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
                 (job_id,),
             )
             conn.commit()
+        emit_progress_event(
+            "mark_running",
+            "completed",
+            elapsed_ms=_elapsed_ms(mark_running_started_at),
+        )
 
         # Step 1: Validate URL
         owner, repo, identity = parse_and_validate_github_url(repo_url)
@@ -571,13 +640,37 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
         extract_dir = os.path.join(temp_dir, "extracted")
         os.makedirs(extract_dir, exist_ok=True)
 
+        github_download_started_at = time.monotonic()
+        emit_progress_event("github_download", "started")
         download_tarball(owner, repo, tarball_path)
+        emit_progress_event(
+            "github_download",
+            "completed",
+            elapsed_ms=_elapsed_ms(github_download_started_at),
+            archive_bytes=os.path.getsize(tarball_path),
+        )
 
         # Step 3: Unpack and check size
+        archive_unpack_started_at = time.monotonic()
+        emit_progress_event("archive_unpack", "started")
         root_content_dir = unpack_and_verify_size(tarball_path, extract_dir)
+        emit_progress_event(
+            "archive_unpack",
+            "completed",
+            elapsed_ms=_elapsed_ms(archive_unpack_started_at),
+            archive_bytes=os.path.getsize(tarball_path),
+        )
 
         # Step 4: Collect chunks
+        file_chunking_started_at = time.monotonic()
+        emit_progress_event("file_chunking", "started")
         chunks = collect_repo_chunks(root_content_dir)
+        emit_progress_event(
+            "file_chunking",
+            "completed",
+            elapsed_ms=_elapsed_ms(file_chunking_started_at),
+            chunk_count=len(chunks),
+        )
         if not chunks:
             raise IngestError(
                 "empty_repo",
@@ -588,6 +681,8 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
         embeddings = generate_embeddings(chunks)
 
         # Step 6: Write to Postgres
+        postgres_write_started_at = time.monotonic()
+        emit_progress_event("postgres_write", "started", chunk_count=len(chunks))
         with conn.cursor() as cur:
             # Upsert source
             cur.execute(
@@ -655,6 +750,12 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
                 (job_id,),
             )
             conn.commit()
+        emit_progress_event(
+            "postgres_write",
+            "completed",
+            elapsed_ms=_elapsed_ms(postgres_write_started_at),
+            chunk_count=len(chunks),
+        )
 
         return {
             "status": "succeeded",

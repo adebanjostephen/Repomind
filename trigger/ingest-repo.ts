@@ -1,9 +1,6 @@
 import { AbortTaskRunError, logger, task } from "@trigger.dev/sdk";
 import { python } from "@trigger.dev/python";
-
-type IngestResult =
-  | { status: "succeeded"; jobId: string; sourceId: string; chunksCount: number }
-  | { status: "failed"; jobId: string; error: string };
+import { consumeIngestOutput } from "./ingest-output";
 
 export const ingestRepo = task({
   id: "ingest-repo",
@@ -21,31 +18,32 @@ sys.path.insert(0, "./ingest")
 from pipeline import process_ingest_job
 
 result = process_ingest_job(${JSON.stringify(jobId)})
-print(json.dumps(result))
+print(json.dumps(result), flush=True)
 `;
 
-    const result = await python.runInline(script, {
-      env: {
-        DATABASE_URL_DIRECT: process.env.DATABASE_URL_DIRECT,
-        VOYAGE_API_KEY: process.env.VOYAGE_API_KEY,
-        GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    const result = await consumeIngestOutput(
+      python.stream.runInline(script, {
+        env: {
+          DATABASE_URL_DIRECT: process.env.DATABASE_URL_DIRECT,
+          VOYAGE_API_KEY: process.env.VOYAGE_API_KEY,
+          GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+        },
+      }),
+      (event) => {
+        logger.info("Ingest pipeline progress", {
+          jobId,
+          stage: event.stage,
+          event: event.event,
+          metrics: event.metrics,
+        });
       },
-    });
-    logger.info("Ingest pipeline finished", { jobId, stdout: result.stdout });
+    );
+    logger.info("Ingest pipeline finished", { jobId, status: result.status });
 
-    let parsed: IngestResult;
-    try {
-      parsed = JSON.parse(result.stdout);
-    } catch {
-      throw new Error(
-        `Ingest worker returned invalid JSON.\nstdout: ${result.stdout}\nstderr: ${result.stderr}`,
-      );
+    if (result.status === "failed") {
+      throw new AbortTaskRunError(`Ingest failed: ${result.error}`);
     }
 
-    if (parsed.status === "failed") {
-      throw new AbortTaskRunError(`Ingest failed: ${parsed.error}`);
-    }
-
-    return parsed;
+    return result;
   },
 });
