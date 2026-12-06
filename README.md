@@ -65,9 +65,12 @@ These are the compose defaults for the local Postgres service, not API keys.
   [Trigger.dev dashboard](https://cloud.trigger.dev/). A key alone does not
   route local ingest through Trigger.dev: set `TRIGGER_DEV_DEV=true` alongside
   the development key in `.env.local`, then start the local worker with
-  `npx trigger.dev@latest dev`. Without both the key and flag, local ingest
-  uses the direct Python fallback (`uv run --directory ingest python main.py`).
-  Production ingest uses Trigger.dev and requires `TRIGGER_SECRET_KEY`.
+  `npx trigger.dev@latest dev start --env-file .env.local`. The CLI defaults
+  to `.env`, so pass `.env.local` explicitly when that is where the worker's
+  database and provider credentials are configured. Without both the key and
+  flag, local ingest uses the direct Python fallback
+  (`uv run --directory ingest python main.py`). Production ingest uses
+  Trigger.dev and requires `TRIGGER_SECRET_KEY`.
 
 ### Hosted and production setup
 

@@ -40,6 +40,133 @@ def test_parse_valid_github_urls():
     assert identity == "torvalds/linux"
 
 
+def test_emit_progress_event_writes_flushed_json_line(monkeypatch):
+    import json
+
+    from pipeline import emit_progress_event
+
+    captured = []
+
+    def capture_print(*args, **kwargs):
+        captured.append((args, kwargs))
+
+    monkeypatch.setattr("builtins.print", capture_print)
+
+    emit_progress_event("github_download", "completed", elapsed_ms=12.5, bytes=42)
+
+    assert len(captured) == 1
+    args, kwargs = captured[0]
+    assert json.loads(args[0]) == {
+        "type": "repomind_ingest_progress",
+        "stage": "github_download",
+        "event": "completed",
+        "metrics": {"elapsed_ms": 12.5, "bytes": 42},
+    }
+    assert kwargs == {"flush": True}
+
+
+def test_emit_progress_event_rejects_non_numeric_metrics():
+    from pipeline import emit_progress_event
+
+    with pytest.raises(TypeError):
+        emit_progress_event("github_download", "completed", token="sensitive")
+
+
+def test_generate_embeddings_reports_tokenize_and_each_batch_progress(
+    monkeypatch,
+):
+    import json
+    from types import SimpleNamespace
+
+    from pipeline import CodeChunk, generate_embeddings
+
+    class FakeVoyageClient:
+        def tokenize(self, texts, model):
+            return [[1] for _ in texts]
+
+        def embed(self, texts, **kwargs):
+            return SimpleNamespace(embeddings=[[0.0] * 1024 for _ in texts])
+
+    monkeypatch.setattr("pipeline.voyageai.Client", lambda api_key: FakeVoyageClient())
+    monkeypatch.setattr("pipeline.SAFE_EMBEDDING_TOKENS", 2)
+
+    output = []
+    monkeypatch.setattr("builtins.print", lambda line, **kwargs: output.append(line))
+
+    chunks = [
+        CodeChunk("src/a.py", 1, 1, "private source alpha"),
+        CodeChunk("src/b.py", 1, 1, "private source beta"),
+        CodeChunk("src/c.py", 1, 1, "private source gamma"),
+    ]
+    embeddings = generate_embeddings(chunks, api_key="test-key")
+    events = [json.loads(line) for line in output]
+
+    assert len(embeddings) == 3
+    assert [
+        event["event"] for event in events if event["stage"] == "voyage_tokenize"
+    ] == ["started", "completed"]
+
+    batch_events = [event for event in events if event["stage"] == "voyage_embed_batch"]
+    assert [
+        (
+            event["event"],
+            event["metrics"].get("batch_index"),
+            event["metrics"].get("batch_count"),
+            event["metrics"].get("chunk_count"),
+        )
+        for event in batch_events
+    ] == [
+        ("started", 1, 2, 2),
+        ("completed", 1, 2, 2),
+        ("started", 2, 2, 1),
+        ("completed", 2, 2, 1),
+    ]
+    assert all(
+        isinstance(event["metrics"].get("elapsed_ms"), int)
+        and event["metrics"]["elapsed_ms"] >= 0
+        for event in batch_events
+        if event["event"] == "completed"
+    )
+    assert not any(
+        source_text in "\n".join(output)
+        for source_text in (
+            "private source alpha",
+            "private source beta",
+            "private source gamma",
+        )
+    )
+
+
+def test_get_db_connection_disables_prepared_statements_for_pooler(monkeypatch):
+    from pipeline import get_db_connection
+
+    pooler_url = "postgresql://pooler.example.test:6543/repomind"
+    connection = object()
+    captured = {}
+
+    monkeypatch.setenv("DATABASE_URL_DIRECT", pooler_url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(
+        "pipeline.psycopg.connect",
+        lambda url, **kwargs: captured.update(url=url, kwargs=kwargs) or connection,
+    )
+    monkeypatch.setattr("pipeline.register_vector", lambda conn: None)
+
+    assert get_db_connection() is connection
+    assert captured == {
+        "url": pooler_url,
+        "kwargs": {"prepare_threshold": None},
+    }
+
+    direct_url = "postgresql://db.example.test:5432/repomind"
+    monkeypatch.setenv("DATABASE_URL_DIRECT", direct_url)
+    assert get_db_connection() is connection
+    assert captured == {
+        "url": direct_url,
+        "kwargs": {},
+    }
+
+
 def test_reject_invalid_github_urls():
     with pytest.raises(IngestError) as exc_info:
         parse_and_validate_github_url("https://gitlab.com/owner/repo")
