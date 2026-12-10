@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ClipboardIcon, ExternalLinkIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import type { Citation } from "@/lib/citation";
 import { markdownToPlainText } from "@/lib/markdown-to-plain-text";
 import {
   copiedVisible,
@@ -11,15 +12,7 @@ import {
   copyVisible,
 } from "@/lib/placeholder-data";
 
-export type Citation = {
-  label: string;
-  href: string;
-  path?: string;
-  startLine?: number;
-  endLine?: number;
-  sourceId?: string;
-  sourceKind?: string;
-};
+export type { Citation };
 
 type CitationRowProps = {
   citations: Citation[];
