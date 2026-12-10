@@ -24,6 +24,8 @@ import {
   selectEvidenceCitations,
   type CitationRange,
 } from "@/lib/citation-selection";
+import { classifyQuestion, type QuestionIntent } from "@/lib/question-intent";
+import { rerankChunks } from "@/lib/retrieval-ranking";
 
 export const maxDuration = 60;
 
@@ -175,14 +177,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: msg }, { status: 502 });
     }
 
-    // Retrieve top 8 chunks using pgvector cosine distance
+    // Retrieve a wider pool for repositories so intent reranking can
+    // promote overview/implementation chunks; uploads keep the top 8.
+    const retrievalLimit = isUpload ? 8 : 24;
     const vectorLiteral = `[${queryEmbedding.join(",")}]`;
     const chunkResults = await db.execute(sql`
       SELECT path, start_line, end_line, text, (embedding <=> ${vectorLiteral}::vector) AS distance
       FROM chunks
       WHERE source_id = ${sourceId}
       ORDER BY distance ASC
-      LIMIT 8
+      LIMIT ${retrievalLimit}
     `);
 
     type RetrievedChunk = {
@@ -193,7 +197,18 @@ export async function POST(request: NextRequest) {
       distance: number;
     };
 
-    const retrievedChunks = (chunkResults.rows || []) as unknown as RetrievedChunk[];
+    const rawChunks = (chunkResults.rows || []) as unknown as RetrievedChunk[];
+
+    let questionIntent: QuestionIntent | undefined;
+    let retrievedChunks = rawChunks;
+    if (!isUpload) {
+      questionIntent = classifyQuestion(trimmedMessage);
+      retrievedChunks = rerankChunks({
+        chunks: rawChunks,
+        question: trimmedMessage,
+        intent: questionIntent,
+      });
+    }
 
     const sourceTitle = isUpload
       ? source.origin_url || "Uploaded Document"
@@ -252,6 +267,9 @@ Cite only blocks that support the claim. Never invent block numbers.`;
       model = ollama(modelName);
     }
 
+    if (questionIntent) {
+      metric("chat.question_intent", 1, { provider, intent: questionIntent });
+    }
     metric("chat.prompt_tokens", packedContext.estimatedInputTokens, {
       provider,
     });

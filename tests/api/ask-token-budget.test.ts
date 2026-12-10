@@ -141,13 +141,13 @@ function configureRouteMocks() {
   });
 }
 
-async function postAsk() {
+async function postAsk(message = "What does this module do?") {
   const request = new NextRequest("http://localhost:3000/api/ask", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       sourceId: "source-id",
-      message: "What does this module do?",
+      message,
     }),
   });
   return POST(request);
@@ -465,6 +465,47 @@ describe("POST /api/ask token budget", () => {
     for (const citation of citationData[0].citations) {
       expect(citation.href.startsWith("#doc-cite?")).toBe(true);
     }
+  });
+
+  it("puts a README first for an overview question", async () => {
+    mocks.execute
+      .mockReset()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "source-id",
+            kind: "github_repo",
+            identity: "owner/repo",
+            origin_url: "https://github.com/owner/repo",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: "successful-job" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            path: "src/main.ts",
+            start_line: 1,
+            end_line: 1,
+            text: "source",
+            distance: 0.1,
+          },
+          {
+            path: "README.md",
+            start_line: 1,
+            end_line: 1,
+            text: "readme",
+            distance: 0.2,
+          },
+        ],
+      })
+      .mockResolvedValue({ rows: [] });
+
+    const response = await postAsk("What is this repository?");
+    await response.text();
+
+    const prompt = latestStreamCall?.prompt ?? "";
+    expect(prompt.indexOf("README.md")).toBeLessThan(prompt.indexOf("src/main.ts"));
   });
 
   it("does not persist an assistant message when the stream fails", async () => {
