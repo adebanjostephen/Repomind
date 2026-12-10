@@ -18,6 +18,12 @@ import {
   type ReservationResult,
   type ReserveChatTokensOptions,
 } from "@/lib/chat-token-reservations";
+import { buildCitation } from "@/lib/citation";
+import {
+  selectAllCitations,
+  selectEvidenceCitations,
+  type CitationRange,
+} from "@/lib/citation-selection";
 
 export const maxDuration = 60;
 
@@ -155,6 +161,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const isUpload = source.kind === "upload";
+
     // Embed question with Voyage AI
     let queryEmbedding: number[];
     try {
@@ -187,7 +195,6 @@ export async function POST(request: NextRequest) {
 
     const retrievedChunks = (chunkResults.rows || []) as unknown as RetrievedChunk[];
 
-    const isUpload = source.kind === "upload";
     const sourceTitle = isUpload
       ? source.origin_url || "Uploaded Document"
       : source.identity;
@@ -199,7 +206,11 @@ Ground your response in the provided document chunks. Refer to specific sections
       : `You are RepoMind, an AI assistant specialized in answering questions about code repositories.
 You are given the most relevant code chunks from the repository '${source.identity}'.
 Answer the user's question accurately, concisely, and directly, explaining where in the code things happen.
-Ground your response in the provided code chunks. Refer to specific files and line numbers where appropriate.`;
+Ground your response in the provided code chunks. Refer to specific files and line numbers where appropriate.
+Citation rules:
+The repository context is numbered [1] through [n].
+After each factual claim, cite the blocks you used, for example [1] or [2][5].
+Cite only blocks that support the claim. Never invent block numbers.`;
 
     let packedContext;
     try {
@@ -221,22 +232,6 @@ Ground your response in the provided code chunks. Refer to specific files and li
       }
       throw error;
     }
-
-    const formattedCitations = packedContext.chunks.map((chunk) => {
-      const label = `${chunk.path}:${chunk.start_line}`;
-      const href = isUpload
-        ? `#doc-cite?sourceId=${source.id}&path=${encodeURIComponent(chunk.path)}&start=${chunk.start_line}&end=${chunk.end_line}`
-        : `https://github.com/${source.identity}/blob/HEAD/${chunk.path}#L${chunk.start_line}-L${chunk.end_line}`;
-      return {
-        label,
-        href,
-        path: chunk.path,
-        startLine: chunk.start_line,
-        endLine: chunk.end_line,
-        sourceId: source.id,
-        sourceKind: source.kind,
-      };
-    });
 
     const groqApiKey = process.env.GROQ_API_KEY;
     const provider = groqApiKey ? "groq" : "ollama";
@@ -336,6 +331,40 @@ Ground your response in the provided code chunks. Refer to specific files and li
       content: trimmedMessage,
     });
 
+    const persistAssistantMessage = async (
+      answer: string,
+      selectedRanges: CitationRange[],
+    ) => {
+      try {
+        const [assistantMsg] = await db
+          .insert(messages)
+          .values({
+            chatId,
+            role: "assistant",
+            content: answer,
+          })
+          .returning({ id: messages.id });
+
+        if (selectedRanges.length > 0 && assistantMsg?.id) {
+          await db.insert(citations).values(
+            selectedRanges.map((range) => ({
+              messageId: assistantMsg.id,
+              path: range.path,
+              startLine: range.startLine,
+              endLine: range.endLine,
+              blockIndices: range.blockIndices,
+            })),
+          );
+        }
+      } catch (persistError) {
+        const errorName =
+          persistError instanceof Error ? persistError.name : "UnknownError";
+        console.error("Failed to persist assistant message/citations.", {
+          errorName,
+        });
+      }
+    };
+
     const streamResult = streamText({
       model,
       system: systemPrompt,
@@ -343,7 +372,7 @@ Ground your response in the provided code chunks. Refer to specific files and li
       ...(provider === "groq"
         ? { maxOutputTokens: MAX_OUTPUT_TOKENS }
         : {}),
-      onFinish: async ({ text, usage, response }) => {
+      onFinish: async ({ usage, response }) => {
         const actualTokens =
           usage.inputTokens !== undefined &&
           usage.outputTokens !== undefined
@@ -390,47 +419,46 @@ Ground your response in the provided code chunks. Refer to specific files and li
             });
           }
         }
-
-        try {
-          const [assistantMsg] = await db
-            .insert(messages)
-            .values({
-              chatId,
-              role: "assistant",
-              content: text,
-            })
-            .returning({ id: messages.id });
-
-          if (formattedCitations.length > 0 && assistantMsg?.id) {
-            await db.insert(citations).values(
-              formattedCitations.map((citation) => ({
-                messageId: assistantMsg.id,
-                path: citation.path,
-                startLine: citation.startLine,
-                endLine: citation.endLine,
-              })),
-            );
-          }
-        } catch (persistError) {
-          const errorName =
-            persistError instanceof Error ? persistError.name : "UnknownError";
-          console.error("Failed to persist assistant message/citations.", {
-            errorName,
-          });
-        }
       },
     });
 
     const encoder = new TextEncoder();
-    const citationsLine = `2:${JSON.stringify([{ type: "citations", citations: formattedCitations }])}\n`;
 
     const stream = new ReadableStream({
       async start(controller) {
         try {
-          controller.enqueue(encoder.encode(citationsLine));
+          let answer = "";
           for await (const chunk of streamResult.textStream) {
+            answer += chunk;
             controller.enqueue(encoder.encode(`0:${JSON.stringify(chunk)}\n`));
           }
+
+          const ranges = isUpload
+            ? selectAllCitations(packedContext.chunks)
+            : selectEvidenceCitations({
+                answer,
+                chunks: packedContext.chunks,
+              });
+          const formattedCitations = ranges.map((range) =>
+            buildCitation({
+              sourceId: source.id,
+              sourceKind: source.kind,
+              identity: source.identity,
+              path: range.path,
+              startLine: range.startLine,
+              endLine: range.endLine,
+              blockIndices: range.blockIndices,
+            }),
+          );
+
+          metric("chat.citations_selected", formattedCitations.length, {
+            provider,
+          });
+
+          await persistAssistantMessage(answer, ranges);
+
+          const citationsLine = `2:${JSON.stringify([{ type: "citations", citations: formattedCitations }])}\n`;
+          controller.enqueue(encoder.encode(citationsLine));
           controller.close();
         } catch (error) {
           metric("chat.request.outcome", 1, { provider, outcome: "error" });

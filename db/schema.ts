@@ -158,6 +158,7 @@ export const citations = pgTable("citations", {
   path: text("path").notNull(),
   startLine: integer("start_line").notNull(),
   endLine: integer("end_line").notNull(),
+  blockIndices: integer("block_indices").array(),
 });
 
 export const askRateLimits = pgTable(

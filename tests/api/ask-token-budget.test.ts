@@ -172,12 +172,12 @@ describe("POST /api/ask token budget", () => {
     }>;
     const sentRanges = Array.from(
       latestStreamCall?.prompt.matchAll(
-        /--- CHUNK \d+: ([^ ]+) \(lines (\d+)-(\d+)\) ---/g,
+        /^\[(\d+)\] (.+) \(lines (\d+)-(\d+)\)$/gm,
       ) ?? [],
       (match) => ({
-        path: match[1],
-        startLine: Number(match[2]),
-        endLine: Number(match[3]),
+        path: match[2],
+        startLine: Number(match[3]),
+        endLine: Number(match[4]),
       }),
     );
     const savedCitations = insertedValues.find(
@@ -345,5 +345,144 @@ describe("POST /api/ask token budget", () => {
       1500,
       { provider: "groq" },
     );
+  });
+
+  it("streams citations after the answer text", async () => {
+    const response = await postAsk();
+    const body = await response.text();
+    const lines = body.trim().split("\n");
+    const textIndex = lines.findIndex((line) => line.startsWith("0:"));
+    const citationIndex = lines.findIndex((line) => line.startsWith("2:"));
+
+    expect(textIndex).toBeGreaterThanOrEqual(0);
+    expect(citationIndex).toBeGreaterThan(textIndex);
+  });
+
+  it("cites only the block named by the answer", async () => {
+    mocks.execute
+      .mockReset()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "source-id",
+            kind: "github_repo",
+            identity: "owner/repo",
+            origin_url: "https://github.com/owner/repo",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: "successful-job" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            path: "src/first.ts",
+            start_line: 1,
+            end_line: 10,
+            text: "const first = 1;",
+            distance: 0,
+          },
+          {
+            path: "src/second.ts",
+            start_line: 1,
+            end_line: 10,
+            text: "const second = 2;",
+            distance: 0.1,
+          },
+        ],
+      })
+      .mockResolvedValue({ rows: [] });
+
+    mocks.streamText.mockImplementation((options: StreamTextCall) => ({
+      textStream: (async function* () {
+        yield "The answer is in [2].";
+        await options.onFinish({
+          text: "The answer is in [2].",
+          usage: { inputTokens: 100, outputTokens: 10 },
+        });
+      })(),
+    }));
+
+    const response = await postAsk();
+    const body = await response.text();
+    const citationLine = body.split("\n").find((line) => line.startsWith("2:"));
+    const citationData = JSON.parse(citationLine!.slice(2)) as Array<{
+      citations: Array<{
+        path: string;
+        blockIndices: number[];
+      }>;
+    }>;
+
+    expect(citationData[0].citations).toEqual([
+      expect.objectContaining({
+        path: "src/second.ts",
+        blockIndices: [2],
+      }),
+    ]);
+  });
+
+  it("keeps every packed chunk for uploaded documents", async () => {
+    mocks.execute
+      .mockReset()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "source-id",
+            kind: "upload",
+            identity: "notes",
+            origin_url: "notes.pdf",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: "successful-job" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            path: "notes.pdf (Page 1)",
+            start_line: 1,
+            end_line: 3,
+            text: "first page",
+            distance: 0,
+          },
+          {
+            path: "notes.pdf (Page 2)",
+            start_line: 1,
+            end_line: 3,
+            text: "second page",
+            distance: 0.1,
+          },
+        ],
+      })
+      .mockResolvedValue({ rows: [] });
+
+    const response = await postAsk();
+    const body = await response.text();
+    const citationLine = body.split("\n").find((line) => line.startsWith("2:"));
+    const citationData = JSON.parse(citationLine!.slice(2)) as Array<{
+      citations: Array<{ href: string }>;
+    }>;
+
+    expect(citationData[0].citations).toHaveLength(2);
+    for (const citation of citationData[0].citations) {
+      expect(citation.href.startsWith("#doc-cite?")).toBe(true);
+    }
+  });
+
+  it("does not persist an assistant message when the stream fails", async () => {
+    mocks.streamText.mockImplementation(() => ({
+      textStream: (async function* () {
+        throw new Error("stream failed");
+      })(),
+    }));
+
+    const response = await postAsk();
+    await expect(response.text()).rejects.toThrow();
+
+    expect(
+      insertedValues.some(
+        ({ table, value }) =>
+          table === messages && (value as { role?: string }).role === "assistant",
+      ),
+    ).toBe(false);
+    expect(insertedValues.some(({ table }) => table === citations)).toBe(false);
   });
 });
