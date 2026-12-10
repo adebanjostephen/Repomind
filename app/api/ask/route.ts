@@ -3,13 +3,31 @@ import { sql } from "drizzle-orm";
 import { streamText } from "ai";
 import { createGroq } from "@ai-sdk/groq";
 import { createOpenAI } from "@ai-sdk/openai";
+import { metric } from "@vercel/functions";
 import { db } from "@/lib/db";
 import { askRateLimits, chats, citations, messages } from "@/db/schema";
 import { getVoyageQueryEmbedding } from "@/lib/voyage";
+import { getGroqModelName } from "@/lib/chat-model";
+import {
+  PromptTokenBudgetError,
+  packRetrievedContext,
+} from "@/lib/chat-token-budget";
+import {
+  reconcileChatTokenReservation,
+  reserveChatTokens,
+  type ReservationResult,
+  type ReserveChatTokensOptions,
+} from "@/lib/chat-token-reservations";
 
 export const maxDuration = 60;
 
+const MAX_INPUT_TOKENS = 5500;
+const MAX_OUTPUT_TOKENS = 1000;
+const GROQ_TPM_LIMIT = 8000;
+const MAX_TOKEN_ADMISSION_WAIT_MS = 5000;
+
 export async function POST(request: NextRequest) {
+  const requestStartedAt = performance.now();
   try {
     const body = await request.json().catch(() => null);
     if (
@@ -137,27 +155,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Ensure chat row exists
-    const chatResult = await db
-      .insert(chats)
-      .values({
-        sourceId,
-      })
-      .onConflictDoUpdate({
-        target: chats.sourceId,
-        set: { updatedAt: new Date() },
-      })
-      .returning({ id: chats.id });
-
-    const chatId = chatResult[0].id;
-
-    // Insert user message record
-    await db.insert(messages).values({
-      chatId,
-      role: "user",
-      content: trimmedMessage,
-    });
-
     // Embed question with Voyage AI
     let queryEmbedding: number[];
     try {
@@ -191,9 +188,41 @@ export async function POST(request: NextRequest) {
     const retrievedChunks = (chunkResults.rows || []) as unknown as RetrievedChunk[];
 
     const isUpload = source.kind === "upload";
-    const sourceTitle = isUpload ? (source.origin_url || "Uploaded Document") : source.identity;
+    const sourceTitle = isUpload
+      ? source.origin_url || "Uploaded Document"
+      : source.identity;
+    const systemPrompt = isUpload
+      ? `You are RepoMind, an AI assistant specialized in answering questions about uploaded documents and notes.
+You are given the most relevant text chunks from the document '${sourceTitle}'.
+Answer the user's question accurately, concisely, and directly, explaining where in the document things are described.
+Ground your response in the provided document chunks. Refer to specific sections or lines where appropriate.`
+      : `You are RepoMind, an AI assistant specialized in answering questions about code repositories.
+You are given the most relevant code chunks from the repository '${source.identity}'.
+Answer the user's question accurately, concisely, and directly, explaining where in the code things happen.
+Ground your response in the provided code chunks. Refer to specific files and line numbers where appropriate.`;
 
-    const formattedCitations = retrievedChunks.map((chunk) => {
+    let packedContext;
+    try {
+      packedContext = packRetrievedContext(
+        systemPrompt,
+        trimmedMessage,
+        retrievedChunks,
+        MAX_INPUT_TOKENS,
+      );
+    } catch (error) {
+      if (error instanceof PromptTokenBudgetError) {
+        return NextResponse.json(
+          {
+            error:
+              "Your question is too large to fit within the chat context budget. Please shorten it and try again.",
+          },
+          { status: 413 },
+        );
+      }
+      throw error;
+    }
+
+    const formattedCitations = packedContext.chunks.map((chunk) => {
       const label = `${chunk.path}:${chunk.start_line}`;
       const href = isUpload
         ? `#doc-cite?sourceId=${source.id}&path=${encodeURIComponent(chunk.path)}&start=${chunk.start_line}&end=${chunk.end_line}`
@@ -209,12 +238,13 @@ export async function POST(request: NextRequest) {
       };
     });
 
-    // Choose AI model provider: Groq on deploy, Ollama locally
+    const groqApiKey = process.env.GROQ_API_KEY;
+    const provider = groqApiKey ? "groq" : "ollama";
     let model;
-    if (process.env.GROQ_API_KEY) {
-      const groq = createGroq({ apiKey: process.env.GROQ_API_KEY });
-      const modelName =
-        process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+    let modelName: string;
+    if (groqApiKey) {
+      const groq = createGroq({ apiKey: groqApiKey });
+      modelName = getGroqModelName(process.env.GROQ_MODEL);
       model = groq(modelName);
     } else {
       const baseURL =
@@ -223,35 +253,144 @@ export async function POST(request: NextRequest) {
         baseURL,
         apiKey: "ollama",
       });
-      const modelName = process.env.OLLAMA_MODEL || "qwen2.5-coder:7b";
+      modelName = process.env.OLLAMA_MODEL || "qwen2.5-coder:7b";
       model = ollama(modelName);
     }
 
-    // Assemble system prompt and context
-    const systemPrompt = isUpload
-      ? `You are RepoMind, an AI assistant specialized in answering questions about uploaded documents and notes.
-You are given the most relevant text chunks from the document '${sourceTitle}'.
-Answer the user's question accurately, concisely, and directly, explaining where in the document things are described.
-Ground your response in the provided document chunks. Refer to specific sections or lines where appropriate.`
-      : `You are RepoMind, an AI assistant specialized in answering questions about code repositories.
-You are given the most relevant code chunks from the repository '${source.identity}'.
-Answer the user's question accurately, concisely, and directly, explaining where in the code things happen.
-Ground your response in the provided code chunks. Refer to specific files and line numbers where appropriate.`;
+    metric("chat.prompt_tokens", packedContext.estimatedInputTokens, {
+      provider,
+    });
+    metric("chat.context_chunks_included", packedContext.chunks.length, {
+      provider,
+    });
+    metric("chat.context_chunks_skipped", packedContext.skippedChunkCount, {
+      provider,
+    });
 
-    const contextContent = retrievedChunks
-      .map(
-        (c, idx) =>
-          `--- CHUNK ${idx + 1}: ${c.path} (lines ${c.start_line}-${c.end_line}) ---\n${c.text}`,
-      )
-      .join("\n\n");
+    let reservationId: string | undefined;
+    if (provider === "groq") {
+      const reservedTokens =
+        packedContext.estimatedInputTokens + MAX_OUTPUT_TOKENS;
+      const admission = await reserveWithinWait({
+        model: modelName,
+        reservedTokens,
+        limit: GROQ_TPM_LIMIT,
+      });
 
-    const userPrompt = `Repository context:\n${contextContent}\n\nUser Question:\n${trimmedMessage}`;
+      metric("chat.token_reservations", 1, {
+        provider,
+        outcome: admission.result.admitted
+          ? admission.waitMs > 0
+            ? "admitted_after_wait"
+            : "admitted"
+          : "rejected",
+      });
+      metric("chat.admission_wait_ms", admission.waitMs, {
+        provider,
+        outcome: admission.result.admitted ? "admitted" : "rejected",
+      });
+      if (admission.result.admitted) {
+        reservationId = admission.result.id;
+        metric("chat.reserved_tokens", reservedTokens, { provider });
+      }
+
+      if (!admission.result.admitted) {
+        metric("chat.request.outcome", 1, {
+          provider,
+          outcome: "capacity_rejected",
+        });
+        metric(
+          "chat.request.duration_ms",
+          performance.now() - requestStartedAt,
+          { provider, outcome: "capacity_rejected" },
+        );
+        return NextResponse.json(
+          {
+            error:
+              "The chat service is busy. Please retry after the indicated delay.",
+          },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": String(admission.result.retryAfterSeconds),
+            },
+          },
+        );
+      }
+
+    }
+
+    const chatResult = await db
+      .insert(chats)
+      .values({ sourceId })
+      .onConflictDoUpdate({
+        target: chats.sourceId,
+        set: { updatedAt: new Date() },
+      })
+      .returning({ id: chats.id });
+    const chatId = chatResult[0].id;
+
+    await db.insert(messages).values({
+      chatId,
+      role: "user",
+      content: trimmedMessage,
+    });
 
     const streamResult = streamText({
       model,
       system: systemPrompt,
-      prompt: userPrompt,
-      onFinish: async ({ text }) => {
+      prompt: packedContext.userPrompt,
+      ...(provider === "groq"
+        ? { maxOutputTokens: MAX_OUTPUT_TOKENS }
+        : {}),
+      onFinish: async ({ text, usage, response }) => {
+        const actualTokens =
+          usage.inputTokens !== undefined &&
+          usage.outputTokens !== undefined
+            ? usage.inputTokens + usage.outputTokens
+            : undefined;
+        const outcome =
+          actualTokens === undefined ? "usage_unknown" : "success";
+
+        metric("chat.request.outcome", 1, { provider, outcome });
+        metric("chat.request.duration_ms", performance.now() - requestStartedAt, {
+          provider,
+          outcome,
+        });
+
+        if (actualTokens !== undefined) {
+          metric("chat.actual_tokens", actualTokens, { provider });
+        }
+
+        const remainingTokens = readNumericHeader(
+          response?.headers,
+          "x-ratelimit-remaining-tokens",
+        );
+        if (remainingTokens !== undefined) {
+          metric("chat.provider_remaining_tokens", remainingTokens, {
+            provider,
+          });
+        }
+        const tokenResetMs = readDurationHeader(
+          response?.headers,
+          "x-ratelimit-reset-tokens",
+        );
+        if (tokenResetMs !== undefined) {
+          metric("chat.provider_token_reset_ms", tokenResetMs, { provider });
+        }
+
+        if (reservationId && actualTokens !== undefined) {
+          try {
+            await reconcileChatTokenReservation(reservationId, actualTokens);
+          } catch (error) {
+            const errorName =
+              error instanceof Error ? error.name : "UnknownError";
+            console.error("Failed to reconcile chat token reservation.", {
+              errorName,
+            });
+          }
+        }
+
         try {
           const [assistantMsg] = await db
             .insert(messages)
@@ -264,16 +403,20 @@ Ground your response in the provided code chunks. Refer to specific files and li
 
           if (formattedCitations.length > 0 && assistantMsg?.id) {
             await db.insert(citations).values(
-              formattedCitations.map((c) => ({
+              formattedCitations.map((citation) => ({
                 messageId: assistantMsg.id,
-                path: c.path,
-                startLine: c.startLine,
-                endLine: c.endLine,
+                path: citation.path,
+                startLine: citation.startLine,
+                endLine: citation.endLine,
               })),
             );
           }
-        } catch (persistErr) {
-          console.error("Failed to persist assistant message/citations:", persistErr);
+        } catch (persistError) {
+          const errorName =
+            persistError instanceof Error ? persistError.name : "UnknownError";
+          console.error("Failed to persist assistant message/citations.", {
+            errorName,
+          });
         }
       },
     });
@@ -283,11 +426,21 @@ Ground your response in the provided code chunks. Refer to specific files and li
 
     const stream = new ReadableStream({
       async start(controller) {
-        controller.enqueue(encoder.encode(citationsLine));
-        for await (const chunk of streamResult.textStream) {
-          controller.enqueue(encoder.encode(`0:${JSON.stringify(chunk)}\n`));
+        try {
+          controller.enqueue(encoder.encode(citationsLine));
+          for await (const chunk of streamResult.textStream) {
+            controller.enqueue(encoder.encode(`0:${JSON.stringify(chunk)}\n`));
+          }
+          controller.close();
+        } catch (error) {
+          metric("chat.request.outcome", 1, { provider, outcome: "error" });
+          metric(
+            "chat.request.duration_ms",
+            performance.now() - requestStartedAt,
+            { provider, outcome: "error" },
+          );
+          controller.error(error);
         }
-        controller.close();
       },
     });
 
@@ -298,8 +451,81 @@ Ground your response in the provided code chunks. Refer to specific files and li
       },
     });
   } catch (err: unknown) {
+    const provider = process.env.GROQ_API_KEY ? "groq" : "ollama";
+    metric("chat.request.outcome", 1, { provider, outcome: "error" });
+    metric("chat.request.duration_ms", performance.now() - requestStartedAt, {
+      provider,
+      outcome: "error",
+    });
     const errorMsg =
       err instanceof Error ? err.message : "An unexpected error occurred.";
     return NextResponse.json({ error: errorMsg }, { status: 500 });
   }
+}
+
+async function reserveWithinWait(
+  options: ReserveChatTokensOptions,
+): Promise<{ result: ReservationResult; waitMs: number }> {
+  const startedAt = Date.now();
+  const deadline = startedAt + MAX_TOKEN_ADMISSION_WAIT_MS;
+  let result = await reserveChatTokens(options);
+
+  while (!result.admitted) {
+    const remainingMs = deadline - Date.now();
+    const retryDelayMs = result.retryAfterSeconds * 1000;
+    if (remainingMs <= 0 || retryDelayMs >= remainingMs) break;
+
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    if (Date.now() >= deadline) break;
+    result = await reserveChatTokens(options);
+  }
+
+  return { result, waitMs: Date.now() - startedAt };
+}
+
+function readNumericHeader(
+  headers: Record<string, string> | undefined,
+  headerName: string,
+): number | undefined {
+  const value = readHeader(headers, headerName);
+  if (value === undefined || value.trim() === "") return undefined;
+
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function readDurationHeader(
+  headers: Record<string, string> | undefined,
+  headerName: string,
+): number | undefined {
+  const value = readHeader(headers, headerName)?.trim();
+  if (!value) return undefined;
+
+  const parts = Array.from(value.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/gi));
+  if (parts.length === 0 || parts.map((part) => part[0]).join("") !== value) {
+    return undefined;
+  }
+
+  const multipliers: Record<string, number> = {
+    ms: 1,
+    s: 1000,
+    m: 60_000,
+    h: 3_600_000,
+  };
+  const durationMs = parts.reduce(
+    (total, part) =>
+      total + Number(part[1]) * multipliers[part[2].toLowerCase()],
+    0,
+  );
+  return Number.isFinite(durationMs) ? durationMs : undefined;
+}
+
+function readHeader(
+  headers: Record<string, string> | undefined,
+  headerName: string,
+): string | undefined {
+  const entry = Object.entries(headers ?? {}).find(
+    ([name]) => name.toLowerCase() === headerName,
+  );
+  return entry?.[1];
 }

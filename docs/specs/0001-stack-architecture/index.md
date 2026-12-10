@@ -36,7 +36,7 @@ Keep the create-next-app App Router UI. Add `ingest/` in this same `repomind` tr
 | Embeddings | Voyage `voyage-code-3` at 1024 dimensions | Same size in Python ingest, Next.js ask (`@ai-sdk/voyage` only), and the pgvector column. Document input type on ingest, query input type on ask. |
 | Vector search | pgvector cosine distance, HNSW index, top 8 | One query shape. No score cutoff in this slice. |
 | Chat (laptop) | Ollama `qwen2.5-coder:7b` via `OLLAMA_MODEL` | Free local answers while you build. |
-| Chat (Vercel) | Groq free tier, `GROQ_MODEL` default `llama-3.3-70b-versatile` | Real free chat API (rate limited, no card). `@ai-sdk/groq`. |
+| Chat (Vercel) | Groq free tier, `GROQ_MODEL` default `openai/gpt-oss-120b` | Real free chat API (rate limited, no card). `@ai-sdk/groq`. |
 | Streaming | Vercel AI SDK (`ai`) | `streamText` into the browser. Provider is Ollama locally and Groq on Vercel. |
 | Background jobs | Trigger.dev Python task, same path locally (`npx trigger.dev dev`) and on Vercel | Long ingest cannot live in a Vercel function. The Postgres job row is the UI source of truth. |
 | File storage | Ephemeral temp only; delete the tarball when the job ends | No volume on Vercel. Chunks in Postgres are enough to ask. |
@@ -112,7 +112,7 @@ Keep the create-next-app App Router UI. Add `ingest/` in this same `repomind` tr
 - `INGEST_SECRET`: shared secret for `POST /api/ingest`. Local may use a well known dev value in `.env.local`. Vercel must set a real secret. The Vercel UI must not read this to start a job.
 - `VOYAGE_API_KEY`: Voyage embeddings (laptop, worker, and Vercel)
 - `GROQ_API_KEY`: Groq chat on Vercel (optional locally)
-- `GROQ_MODEL`: default `llama-3.3-70b-versatile`
+- `GROQ_MODEL`: default `openai/gpt-oss-120b`
 - `OLLAMA_BASE_URL`: default `http://127.0.0.1:11434`
 - `OLLAMA_MODEL`: default `qwen2.5-coder:7b`
 - `GITHUB_TOKEN`: optional, GitHub archive rate limits

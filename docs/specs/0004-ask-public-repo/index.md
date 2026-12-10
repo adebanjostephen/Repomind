@@ -35,7 +35,7 @@ This approach connects the existing Next.js App Router frontend to the Python in
 
 Calls made here:
 - Ingest secret handling: on local development (`NODE_ENV === 'development'`), `POST /api/ingest` reads `INGEST_SECRET` from local environment automatically; on deployed environments, a prompt or settings modal allows entering the secret header `x-ingest-secret`.
-- Model provider selection: automatically uses Groq (`llama-3.3-70b-versatile`) if `GROQ_API_KEY` is set, otherwise defaults to local Ollama (`qwen2.5-coder:7b`) at `OLLAMA_BASE_URL`.
+- Model provider selection: automatically uses Groq (`openai/gpt-oss-120b`, configurable through `GROQ_MODEL`) if `GROQ_API_KEY` is set, otherwise defaults to local Ollama (`qwen2.5-coder:7b`) at `OLLAMA_BASE_URL`.
 - Inline reaper: `POST /api/ingest` runs a cleanup query before inserting a new job to mark any job as `failed` if it is `running` and started over 10 minutes ago, or `queued` and created over 10 minutes ago. This guarantees orphaned jobs never lock the partial unique index.
 - Citation URLs: uses `HEAD` in the GitHub blob URL path (`blob/HEAD/{path}#L{start}-L{end}`), guaranteeing valid deep links regardless of whether the default branch is named `main`, `master`, or `trunk`.
 - Chat persistence timing: writes the user message record before initiating LLM streaming; writes the completed assistant message record and citation records in the AI SDK `onFinish` handler.

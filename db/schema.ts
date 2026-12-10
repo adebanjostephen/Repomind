@@ -173,6 +173,35 @@ export const askRateLimits = pgTable(
   (table) => [primaryKey({ columns: [table.ip, table.windowStart] })],
 );
 
+export const askTokenReservations = pgTable(
+  "ask_token_reservations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    model: text("model").notNull(),
+    reservedTokens: integer("reserved_tokens").notNull(),
+    actualTokens: integer("actual_tokens"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" })
+      .notNull(),
+  },
+  (table) => [
+    check(
+      "ask_token_reservations_reserved_tokens_positive",
+      sql`${table.reservedTokens} > 0`,
+    ),
+    check(
+      "ask_token_reservations_actual_tokens_nonnegative",
+      sql`${table.actualTokens} IS NULL OR ${table.actualTokens} >= 0`,
+    ),
+    index("ask_token_reservations_model_expires_idx").on(
+      table.model,
+      table.expiresAt,
+    ),
+  ],
+);
+
 export const ingestRateLimits = pgTable(
   "ingest_rate_limits",
   {
