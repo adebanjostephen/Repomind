@@ -111,7 +111,7 @@ function renderUserPrompt(question: string, chunks: RetrievedChunk[]): string {
   const contextContent = chunks
     .map(
       (chunk, index) =>
-        `--- CHUNK ${index + 1}: ${chunk.path} (lines ${chunk.start_line}-${chunk.end_line}) ---\n${chunk.text}`,
+        `[${index + 1}] ${chunk.path} (lines ${chunk.start_line}-${chunk.end_line})\n${chunk.text}`,
     )
     .join("\n\n");
 

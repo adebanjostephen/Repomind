@@ -57,7 +57,7 @@ describe("packRetrievedContext", () => {
           text: "const first = 1;\nconst second = 2;\nconst third = 3;",
         },
       ],
-      100,
+      95,
     );
 
     expect(result.chunks).toEqual([
@@ -70,7 +70,7 @@ describe("packRetrievedContext", () => {
     ]);
     expect(result.userPrompt).toContain("const first = 1;");
     expect(result.userPrompt).not.toContain("const second = 2;");
-    expect(result.estimatedInputTokens).toBeLessThanOrEqual(100);
+    expect(result.estimatedInputTokens).toBeLessThanOrEqual(95);
   });
 
   it("skips a chunk whose first line cannot fit without breaking later candidates", async () => {
@@ -102,6 +102,20 @@ describe("packRetrievedContext", () => {
     ]);
     expect(result.skippedChunkCount).toBe(1);
     expect(result.estimatedInputTokens).toBeLessThanOrEqual(105);
+  });
+
+  it("numbers every packed block for citation markers", async () => {
+    const packer = await loadPacker();
+    if (!packer) return;
+
+    const result = packer.packRetrievedContext(
+      "sys",
+      "q",
+      [{ path: "src/a.ts", start_line: 4, end_line: 8, text: "code" }],
+      1000,
+    );
+
+    expect(result.userPrompt).toContain("[1] src/a.ts (lines 4-8)");
   });
 
   it("rejects a system prompt and question that exceed the input budget", async () => {
