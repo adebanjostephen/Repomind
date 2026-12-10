@@ -91,7 +91,10 @@ export function ThreadView({
                         </div>
                       ) : (
                         <>
-                          <AssistantMarkdown source={message.content} />
+                          <AssistantMarkdown
+                            source={message.content}
+                            citations={message.citations}
+                          />
                           {message.citations && message.citations.length > 0 ? (
                             <MessageFooter className="px-0">
                               <CitationRow
@@ -115,7 +118,10 @@ export function ThreadView({
                   <MessageContent>
                     {streamingContent ? (
                       <>
-                        <AssistantMarkdown source={streamingContent} />
+                        <AssistantMarkdown
+                          source={streamingContent}
+                          citations={streamingCitations}
+                        />
                         {streamingCitations.length > 0 ? (
                           <MessageFooter className="px-0">
                             <CitationRow

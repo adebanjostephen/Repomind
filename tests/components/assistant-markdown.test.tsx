@@ -48,4 +48,61 @@ describe("AssistantMarkdown", () => {
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).not.toContain("<img");
   });
+
+  it("links prose citation markers to the matching citation", () => {
+    const html = renderToStaticMarkup(
+      <AssistantMarkdown
+        source="The retry lives here [1]."
+        citations={[
+          {
+            label: "src/retry.ts:10-20",
+            href: "https://github.com/owner/repo/blob/HEAD/src/retry.ts#L10-L20",
+            blockIndices: [1],
+          },
+        ]}
+      />,
+    );
+
+    expect(html).toContain(
+      'href="https://github.com/owner/repo/blob/HEAD/src/retry.ts#L10-L20"',
+    );
+    expect(html).toContain("[1]");
+  });
+
+  it("leaves code markers and orphan markers literal", () => {
+    const html = renderToStaticMarkup(
+      <AssistantMarkdown
+        source={"`[1]`\n\n```\n[1]\n```\n\nOrphan [2]."}
+        citations={[
+          {
+            label: "src/retry.ts:10-20",
+            href: "https://github.com/owner/repo/blob/HEAD/src/retry.ts#L10-L20",
+            blockIndices: [1],
+          },
+        ]}
+      />,
+    );
+
+    expect(html).not.toContain("<a");
+    expect(html).toContain("[2]");
+  });
+
+  it("leaves upload citation markers literal", () => {
+    const html = renderToStaticMarkup(
+      <AssistantMarkdown
+        source="The figure is on page 2 [1]."
+        citations={[
+          {
+            label: "notes.pdf:1-3",
+            href: "#doc-cite?sourceId=source-1&path=notes.pdf&start=1&end=3",
+            sourceKind: "upload",
+            blockIndices: [1],
+          },
+        ]}
+      />,
+    );
+
+    expect(html).not.toContain("<a");
+    expect(html).toContain("[1]");
+  });
 });

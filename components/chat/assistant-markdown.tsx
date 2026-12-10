@@ -2,6 +2,9 @@ import type { Components } from "react-markdown";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import type { Citation } from "@/lib/citation";
+import { remarkCitationLinks } from "@/lib/remark-citation-links";
+
 function alignmentClass(align?: string) {
   if (align === "center") return "text-center";
   if (align === "right") return "text-right";
@@ -128,12 +131,19 @@ const markdownComponents: Components = {
 
 type AssistantMarkdownProps = {
   source: string;
+  citations?: Citation[];
 };
 
-export function AssistantMarkdown({ source }: AssistantMarkdownProps) {
+export function AssistantMarkdown({
+  source,
+  citations = [],
+}: AssistantMarkdownProps) {
   return (
     <div className="flex min-w-0 flex-col gap-3 text-base leading-relaxed text-foreground">
-      <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+      <Markdown
+        remarkPlugins={[remarkGfm, remarkCitationLinks(citations)]}
+        components={markdownComponents}
+      >
         {source}
       </Markdown>
     </div>
