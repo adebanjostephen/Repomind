@@ -26,6 +26,7 @@ import {
 } from "@/lib/citation-selection";
 import { classifyQuestion, type QuestionIntent } from "@/lib/question-intent";
 import { rerankChunks } from "@/lib/retrieval-ranking";
+import { buildRepositoryMap } from "@/lib/repo-map";
 
 export const maxDuration = 60;
 
@@ -210,6 +211,48 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    let repositoryMap = "";
+    if (!isUpload && questionIntent === "overview") {
+      const overviewCandidatesResult = await db.execute(sql`
+        SELECT path, start_line, end_line, text, 1 AS distance
+        FROM chunks
+        WHERE source_id = ${sourceId}
+          AND (
+            lower(path) LIKE 'readme%'
+            OR lower(path) LIKE 'docs/index%'
+            OR lower(path) LIKE 'docs/readme%'
+          )
+        ORDER BY path
+        LIMIT 4
+      `);
+      const overviewCandidates = (overviewCandidatesResult.rows ||
+        []) as unknown as RetrievedChunk[];
+      const existingKeys = new Set(
+        retrievedChunks.map((chunk) =>
+          JSON.stringify([chunk.path, chunk.start_line, chunk.end_line]),
+        ),
+      );
+      const newCandidates = overviewCandidates.filter(
+        (chunk) =>
+          !existingKeys.has(
+            JSON.stringify([chunk.path, chunk.start_line, chunk.end_line]),
+          ),
+      );
+      retrievedChunks = rerankChunks({
+        chunks: [...retrievedChunks, ...newCandidates],
+        question: trimmedMessage,
+        intent: questionIntent,
+      });
+
+      const pathsResult = await db.execute(sql`
+        SELECT DISTINCT path FROM chunks WHERE source_id = ${sourceId} ORDER BY path LIMIT 500
+      `);
+      const distinctPaths = (
+        (pathsResult.rows || []) as unknown as Array<{ path: string }>
+      ).map((row) => row.path);
+      repositoryMap = buildRepositoryMap(distinctPaths);
+    }
+
     const sourceTitle = isUpload
       ? source.origin_url || "Uploaded Document"
       : source.identity;
@@ -225,7 +268,7 @@ Ground your response in the provided code chunks. Refer to specific files and li
 Citation rules:
 The repository context is numbered [1] through [n].
 After each factual claim, cite the blocks you used, for example [1] or [2][5].
-Cite only blocks that support the claim. Never invent block numbers.`;
+Cite only blocks that support the claim. Never invent block numbers.${repositoryMap ? `\n${repositoryMap}` : ""}`;
 
     let packedContext;
     try {

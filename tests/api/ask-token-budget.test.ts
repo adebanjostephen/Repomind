@@ -102,7 +102,8 @@ function configureRouteMocks() {
         text: Array.from({ length: 1000 }, () => "value").join(" "),
         distance: index,
       })),
-    });
+    })
+    .mockResolvedValue({ rows: [] });
 
   mocks.insert.mockReset().mockImplementation((table: unknown) =>
     createInsertBuilder(table),
@@ -506,6 +507,60 @@ describe("POST /api/ask token budget", () => {
 
     const prompt = latestStreamCall?.prompt ?? "";
     expect(prompt.indexOf("README.md")).toBeLessThan(prompt.indexOf("src/main.ts"));
+  });
+
+  it("guarantees a README and repository map for overview questions", async () => {
+    mocks.execute
+      .mockReset()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "source-id",
+            kind: "github_repo",
+            identity: "owner/repo",
+            origin_url: "https://github.com/owner/repo",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: "successful-job" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            path: "src/main.ts",
+            start_line: 1,
+            end_line: 1,
+            text: "source",
+            distance: 0.1,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            path: "README.md",
+            start_line: 1,
+            end_line: 10,
+            text: "readme",
+            distance: 1,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [{ path: "src/main.ts" }, { path: "README.md" }],
+      })
+      .mockResolvedValue({ rows: [] });
+
+    const response = await postAsk("What is this repository?");
+    await response.text();
+
+    const system = latestStreamCall?.system ?? "";
+    const prompt = latestStreamCall?.prompt ?? "";
+    expect(prompt).toContain("README.md");
+    expect(system).toContain("Repository map:");
+    expect(latestStreamCall?.maxOutputTokens).toBe(1000);
+    expect(mocks.reserveChatTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ limit: 8000 }),
+    );
   });
 
   it("does not persist an assistant message when the stream fails", async () => {
