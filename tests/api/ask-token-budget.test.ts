@@ -431,6 +431,63 @@ describe("POST /api/ask token budget", () => {
     ]);
   });
 
+  it("opens an anchored code citation at the declaration", async () => {
+    mocks.execute
+      .mockReset()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "source-id",
+            kind: "github_repo",
+            identity: "owner/repo",
+            origin_url: "https://github.com/owner/repo",
+            default_branch: "main",
+            commit_sha: "abc123",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: "successful-job" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            path: "src/retry.ts",
+            start_line: 40,
+            end_line: 80,
+            text: "export function retry() {}",
+            distance: 0,
+            anchor_label: "retry",
+            anchor_line: 38,
+          },
+        ],
+      })
+      .mockResolvedValue({ rows: [] });
+
+    mocks.streamText.mockImplementation((options: StreamTextCall) => ({
+      textStream: (async function* () {
+        yield "Uses [1].";
+        await options.onFinish({
+          text: "Uses [1].",
+          usage: { inputTokens: 100, outputTokens: 10 },
+        });
+      })(),
+    }));
+
+    const response = await postAsk();
+    const body = await response.text();
+    const citationLine = body.split("\n").find((line) => line.startsWith("2:"));
+    const citationData = JSON.parse(citationLine!.slice(2)) as Array<{
+      citations: Array<{ label: string; href: string; symbol?: string }>;
+    }>;
+
+    expect(citationData[0].citations[0]).toEqual(
+      expect.objectContaining({
+        label: "src/retry.ts:38-80 - retry",
+        href: "https://github.com/owner/repo/blob/abc123/src/retry.ts#L38-L80",
+        symbol: "retry",
+      }),
+    );
+  });
+
   it("keeps every packed chunk for uploaded documents", async () => {
     mocks.execute
       .mockReset()

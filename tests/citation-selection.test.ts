@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyCitationAnchors,
   findCitationMarkers,
   selectAllCitations,
   selectEvidenceCitations,
@@ -104,6 +105,67 @@ describe("selectEvidenceCitations", () => {
     expect(
       selectEvidenceCitations({ answer: "Anything [1].", chunks: [] }),
     ).toEqual([]);
+  });
+});
+
+describe("applyCitationAnchors", () => {
+  it("moves a citation start back to a nearby anchor", () => {
+    const ranges = applyCitationAnchors(
+      [
+        {
+          path: "src/retry.ts",
+          startLine: 40,
+          endLine: 80,
+          blockIndices: [1],
+        },
+      ],
+      [
+        {
+          path: "src/retry.ts",
+          start_line: 40,
+          end_line: 80,
+          text: "code",
+          anchor_label: "retry",
+          anchor_line: 38,
+        },
+      ],
+    );
+
+    expect(ranges).toEqual([
+      {
+        path: "src/retry.ts",
+        startLine: 38,
+        endLine: 80,
+        blockIndices: [1],
+        symbol: "retry",
+      },
+    ]);
+  });
+
+  it("keeps the chunk start when the anchor is too far away", () => {
+    const ranges = applyCitationAnchors(
+      [
+        {
+          path: "src/retry.ts",
+          startLine: 40,
+          endLine: 80,
+          blockIndices: [1],
+        },
+      ],
+      [
+        {
+          path: "src/retry.ts",
+          start_line: 40,
+          end_line: 80,
+          text: "code",
+          anchor_label: "retry",
+          anchor_line: 10,
+        },
+      ],
+    );
+
+    expect(ranges[0].startLine).toBe(40);
+    expect(ranges[0].symbol).toBeUndefined();
   });
 });
 

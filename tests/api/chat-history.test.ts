@@ -63,6 +63,19 @@ describe("GET /api/chats/[sourceId]", () => {
     });
   });
 
+  it("keeps the anchored symbol label after reload", async () => {
+    const rows = rowsFor("github_repo");
+    (rows[0].citations[0] as { symbol: string | null }).symbol = "retry";
+    mocks.execute.mockResolvedValue({ rows });
+
+    const response = await getHistory();
+    const body = await response.json();
+
+    expect(body.messages[0].citations[0].label).toBe(
+      "src/a.ts:10-20 - retry",
+    );
+  });
+
   it("links a reloaded citation to the saved commit", async () => {
     mocks.execute.mockResolvedValue({
       rows: rowsFor("github_repo", "abc123"),

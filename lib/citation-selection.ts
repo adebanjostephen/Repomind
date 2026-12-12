@@ -10,6 +10,7 @@ export type CitationRange = {
   startLine: number;
   endLine: number;
   blockIndices: number[];
+  symbol?: string;
 };
 
 const DEFAULT_MAX_CITATIONS = 6;
@@ -192,4 +193,44 @@ export function selectAllCitations(
     endLine: chunk.end_line,
     blockIndices: [index + 1],
   }));
+}
+
+export function applyCitationAnchors(
+  ranges: CitationRange[],
+  chunks: RetrievedChunk[],
+  maxOffset = 20,
+): CitationRange[] {
+  return ranges.map((range) => {
+    let earliest: RetrievedChunk | undefined;
+
+    for (const blockIndex of range.blockIndices) {
+      const chunk = chunks[blockIndex - 1];
+      if (!chunk) continue;
+      if (!earliest || chunk.start_line < earliest.start_line) {
+        earliest = chunk;
+      }
+    }
+
+    const anchorLine = earliest?.anchor_line;
+    const anchorLabel = earliest?.anchor_label;
+    if (
+      earliest &&
+      typeof anchorLine === "number" &&
+      anchorLine >= 1 &&
+      anchorLine <= earliest.start_line &&
+      earliest.start_line - anchorLine <= maxOffset &&
+      typeof anchorLabel === "string" &&
+      anchorLabel.length > 0
+    ) {
+      return {
+        path: range.path,
+        startLine: anchorLine,
+        endLine: range.endLine,
+        blockIndices: [...range.blockIndices],
+        symbol: anchorLabel,
+      };
+    }
+
+    return { ...range, blockIndices: [...range.blockIndices] };
+  });
 }

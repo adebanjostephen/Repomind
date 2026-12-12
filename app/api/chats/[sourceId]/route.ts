@@ -47,6 +47,7 @@ export async function GET(
                    'startLine', c.start_line,
                    'endLine', c.end_line,
                    'blockIndices', c.block_indices,
+                   'symbol', c.symbol,
                    'commitSha', c.commit_sha
                  )
                ) FILTER (WHERE c.id IS NOT NULL),
@@ -73,6 +74,7 @@ export async function GET(
           startLine: citation.startLine,
           endLine: citation.endLine,
           blockIndices: citation.blockIndices ?? undefined,
+          symbol: citation.symbol ?? undefined,
           commitSha: citation.commitSha,
         }),
       ),

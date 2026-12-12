@@ -8,6 +8,8 @@ export interface RetrievedChunk {
   start_line: number;
   end_line: number;
   text: string;
+  anchor_label?: string | null;
+  anchor_line?: number | null;
 }
 
 export interface PackedContext {

@@ -11,6 +11,7 @@ import { getGroqModelName } from "@/lib/chat-model";
 import {
   PromptTokenBudgetError,
   packRetrievedContext,
+  type RetrievedChunk,
 } from "@/lib/chat-token-budget";
 import {
   reconcileChatTokenReservation,
@@ -20,6 +21,7 @@ import {
 } from "@/lib/chat-token-reservations";
 import { buildCitation } from "@/lib/citation";
 import {
+  applyCitationAnchors,
   selectAllCitations,
   selectEvidenceCitations,
   type CitationRange,
@@ -185,22 +187,18 @@ export async function POST(request: NextRequest) {
     const retrievalLimit = isUpload ? 8 : 24;
     const vectorLiteral = `[${queryEmbedding.join(",")}]`;
     const chunkResults = await db.execute(sql`
-      SELECT path, start_line, end_line, text, (embedding <=> ${vectorLiteral}::vector) AS distance
+      SELECT path, start_line, end_line, text, anchor_label, anchor_line,
+             (embedding <=> ${vectorLiteral}::vector) AS distance
       FROM chunks
       WHERE source_id = ${sourceId}
       ORDER BY distance ASC
       LIMIT ${retrievalLimit}
     `);
 
-    type RetrievedChunk = {
-      path: string;
-      start_line: number;
-      end_line: number;
-      text: string;
-      distance: number;
-    };
+    type RetrievedChunkWithDistance = RetrievedChunk & { distance: number };
 
-    const rawChunks = (chunkResults.rows || []) as unknown as RetrievedChunk[];
+    const rawChunks = (chunkResults.rows ||
+      []) as unknown as RetrievedChunkWithDistance[];
 
     let questionIntent: QuestionIntent | undefined;
     let retrievedChunks = rawChunks;
@@ -228,7 +226,7 @@ export async function POST(request: NextRequest) {
         LIMIT 4
       `);
       const overviewCandidates = (overviewCandidatesResult.rows ||
-        []) as unknown as RetrievedChunk[];
+        []) as unknown as RetrievedChunkWithDistance[];
       const existingKeys = new Set(
         retrievedChunks.map((chunk) =>
           JSON.stringify([chunk.path, chunk.start_line, chunk.end_line]),
@@ -416,6 +414,7 @@ Cite only blocks that support the claim. Never invent block numbers.${repository
               startLine: range.startLine,
               endLine: range.endLine,
               blockIndices: range.blockIndices,
+              symbol: range.symbol ?? null,
               commitSha: source.commit_sha,
             })),
           );
@@ -497,12 +496,15 @@ Cite only blocks that support the claim. Never invent block numbers.${repository
             controller.enqueue(encoder.encode(`0:${JSON.stringify(chunk)}\n`));
           }
 
-          const ranges = isUpload
+          let ranges = isUpload
             ? selectAllCitations(packedContext.chunks)
             : selectEvidenceCitations({
                 answer,
                 chunks: packedContext.chunks,
               });
+          if (source.kind === "github_repo") {
+            ranges = applyCitationAnchors(ranges, packedContext.chunks);
+          }
           const formattedCitations = ranges.map((range) =>
             buildCitation({
               sourceId: source.id,
@@ -512,6 +514,7 @@ Cite only blocks that support the claim. Never invent block numbers.${repository
               startLine: range.startLine,
               endLine: range.endLine,
               blockIndices: range.blockIndices,
+              symbol: range.symbol,
               defaultBranch: source.default_branch,
               commitSha: source.commit_sha,
             }),
