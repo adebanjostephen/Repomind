@@ -170,7 +170,51 @@ def parse_and_validate_github_url(raw_url: str) -> tuple[str, str, str]:
     return owner, repo, identity
 
 
-def download_tarball(owner: str, repo: str, destination_path: str) -> None:
+def resolve_repo_snapshot(owner: str, repo: str) -> tuple[str, str | None]:
+    """Resolve the default branch and its head commit SHA for a repository.
+
+    Returns ``("HEAD", None)`` on any failure so callers can fall back to
+    downloading an unpinned tarball.
+    """
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "RepoMind",
+    }
+    github_token = os.getenv("GITHUB_TOKEN")
+    if github_token:
+        headers["Authorization"] = f"Bearer {github_token}"
+
+    try:
+        repo_response = requests.get(
+            f"https://api.github.com/repos/{owner}/{repo}",
+            headers=headers,
+            timeout=10,
+        )
+        if repo_response.status_code != 200:
+            return ("HEAD", None)
+        branch = repo_response.json().get("default_branch")
+        if not isinstance(branch, str) or not branch:
+            return ("HEAD", None)
+
+        commit_response = requests.get(
+            f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}",
+            headers=headers,
+            timeout=10,
+        )
+        if commit_response.status_code != 200:
+            return ("HEAD", None)
+        sha = commit_response.json().get("sha")
+        if not isinstance(sha, str) or not sha:
+            return ("HEAD", None)
+    except (requests.RequestException, ValueError, AttributeError, TypeError):
+        return ("HEAD", None)
+
+    return (branch, sha)
+
+
+def download_tarball(
+    owner: str, repo: str, destination_path: str, ref: str = "HEAD"
+) -> None:
     """Download repository archive tarball from GitHub.
 
     GitHub's codeload service rejects ``Authorization: Bearer`` tokens for
@@ -178,7 +222,7 @@ def download_tarball(owner: str, repo: str, destination_path: str) -> None:
     first.  If the repo turns out to be private (404) and a GITHUB_TOKEN is
     available, we retry using the ``token`` auth scheme that codeload accepts.
     """
-    tarball_url = f"https://codeload.github.com/{owner}/{repo}/tar.gz/HEAD"
+    tarball_url = f"https://codeload.github.com/{owner}/{repo}/tar.gz/{ref}"
     base_headers = {"User-Agent": "RepoMind"}
     github_token = os.getenv("GITHUB_TOKEN")
 

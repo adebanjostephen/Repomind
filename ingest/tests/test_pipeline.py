@@ -716,3 +716,66 @@ def test_process_upload_job_empty_text(monkeypatch):
     result = process_upload_job("job-empty-txt")
     assert result["status"] == "failed"
     assert "empty_file" in result["error"]
+
+
+def test_resolve_repo_snapshot_returns_branch_and_sha(monkeypatch):
+    from pipeline import resolve_repo_snapshot
+
+    captured = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    def fake_get(url, **kwargs):
+        captured.append((url, kwargs))
+        if url.endswith("/repos/octocat/Hello-World"):
+            return FakeResponse({"default_branch": "main"})
+        return FakeResponse({"sha": "abc123"})
+
+    monkeypatch.setattr("pipeline.requests.get", fake_get)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    assert resolve_repo_snapshot("octocat", "Hello-World") == ("main", "abc123")
+    assert captured[0][0] == "https://api.github.com/repos/octocat/Hello-World"
+    assert captured[1][0] == (
+        "https://api.github.com/repos/octocat/Hello-World/commits/main"
+    )
+
+
+def test_resolve_repo_snapshot_falls_back_to_head_on_api_error(monkeypatch):
+    from pipeline import resolve_repo_snapshot
+
+    class FakeForbidden:
+        status_code = 403
+
+    monkeypatch.setattr("pipeline.requests.get", lambda url, **kw: FakeForbidden())
+
+    assert resolve_repo_snapshot("owner", "repo") == ("HEAD", None)
+
+
+def test_download_tarball_uses_explicit_ref(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def iter_content(self, chunk_size=65536):
+            return [b"fake tarball data"]
+
+    def fake_get(url, **kwargs):
+        captured["url"] = url
+        return FakeResponse()
+
+    monkeypatch.setattr("pipeline.requests.get", fake_get)
+    dest = str(tmp_path / "repo.tar.gz")
+    download_tarball("octocat", "Hello-World", dest, ref="abc123")
+
+    assert captured["url"] == (
+        "https://codeload.github.com/octocat/Hello-World/tar.gz/abc123"
+    )
