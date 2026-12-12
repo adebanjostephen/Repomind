@@ -239,6 +239,37 @@ def test_chunk_text_empty_file():
     assert chunk_text("src/empty.ts", "") == []
 
 
+def test_chunk_text_records_markdown_heading_anchor():
+    content = "# Getting Started\n\nInstall it.\n" + "\n".join(
+        f"line {i}" for i in range(4, 90)
+    )
+    chunks = chunk_text("README.md", content)
+
+    assert chunks[0].anchor_label == "Getting Started"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_records_declaration_anchor():
+    content = "\n".join(
+        ["export function retry() {"] +
+        [f"  line {i};" for i in range(2, 85)] +
+        ["}"]
+    )
+    chunks = chunk_text("src/retry.ts", content)
+
+    assert chunks[0].anchor_label == "retry"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_prefers_a_nearby_blank_line_boundary():
+    content = "\n".join(
+        [f"line {i}" for i in range(1, 84)] + [""] + [f"tail {i}" for i in range(85, 100)]
+    )
+    chunks = chunk_text("src/example.ts", content)
+
+    assert chunks[0].end_line == 84
+
+
 def test_split_into_token_aware_batches_respects_token_cap():
     texts = [f"chunk {i} text" for i in range(20)]
     counts = [1000] * len(texts)
