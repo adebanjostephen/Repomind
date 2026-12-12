@@ -270,6 +270,39 @@ def test_chunk_text_prefers_a_nearby_blank_line_boundary():
     assert chunks[0].end_line == 84
 
 
+def test_chunk_text_records_anonymous_declaration_anchor_as_trimmed_line():
+    content = "\n".join(
+        ["export default function () {"]
+        + [f"  line {i};" for i in range(2, 85)]
+        + ["}"]
+    )
+    chunks = chunk_text("src/anon.ts", content)
+
+    assert chunks[0].anchor_label == "export default function () {"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_records_generator_declaration_anchor():
+    content = "\n".join(
+        ["function* gen() {"] + [f"  line {i};" for i in range(2, 85)] + ["}"]
+    )
+    chunks = chunk_text("src/gen.ts", content)
+
+    assert chunks[0].anchor_label == "gen"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_caps_unnamed_declaration_anchor_label():
+    long_decl = "export default function (" + "very_long_parameter_name, " * 6 + ") {"
+    assert len(long_decl.strip()) > 120
+    content = "\n".join([long_decl] + [f"  line {i};" for i in range(2, 10)])
+    chunks = chunk_text("src/long.ts", content)
+
+    assert chunks[0].anchor_label == long_decl.strip()[:120]
+    assert chunks[0].anchor_line == 1
+    assert len(chunks[0].anchor_label) == 120
+
+
 def test_split_into_token_aware_batches_respects_token_cap():
     texts = [f"chunk {i} text" for i in range(20)]
     counts = [1000] * len(texts)

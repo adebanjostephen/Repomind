@@ -343,10 +343,18 @@ def is_ignored_path(relative_path: str) -> bool:
 
 
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+_MODIFIER_RE = re.compile(
+    r"^(?:(?:export|pub(?:lic)?|protected|private|static|async|final|default|abstract|"
+    r"internal|extern|sealed|partial|inline|constexpr|friend|virtual|override)\s+)+"
+)
+_DECLARATION_KEYWORD_RE = re.compile(
+    r"^(?:function\b\*?|class|interface|struct|enum|type|trait|impl|mod|def|fn|func|sub|routine|"
+    r"module|namespace|const|let|var|val)\b"
+)
 _DECLARATION_RE = re.compile(
     r"^(?:(?:export|pub(?:lic)?|protected|private|static|async|final|default|abstract|"
     r"internal|extern|sealed|partial|inline|const|constexpr|friend|virtual|override)\s+)*"
-    r"(?:function|class|interface|struct|enum|type|trait|impl|mod|def|fn|func|sub|routine|"
+    r"(?:function\*?|class|interface|struct|enum|type|trait|impl|mod|def|fn|func|sub|routine|"
     r"module|namespace)\s+([A-Za-z_][A-Za-z0-9_$-]*)\b"
 )
 _CONST_DECL_RE = re.compile(
@@ -370,7 +378,8 @@ def _is_top_level_declaration_line(line: str) -> bool:
     stripped = line.strip()
     if not stripped or stripped.startswith(("#", "//", "/*", "*", "<!--", "--")):
         return False
-    return bool(_DECLARATION_RE.match(stripped) or _CONST_DECL_RE.match(stripped))
+    candidate = _MODIFIER_RE.sub("", stripped)
+    return bool(_DECLARATION_KEYWORD_RE.match(candidate))
 
 
 def _is_boundary_line(line: str) -> bool:
