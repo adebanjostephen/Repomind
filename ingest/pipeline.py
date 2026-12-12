@@ -679,14 +679,16 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
         owner, repo, identity = parse_and_validate_github_url(repo_url)
         origin_url = f"https://github.com/{owner}/{repo}"
 
-        # Step 2: Download tarball
+        # Step 2: Resolve snapshot and download tarball
+        default_branch, commit_sha = resolve_repo_snapshot(owner, repo)
+        download_ref = commit_sha or default_branch or "HEAD"
         tarball_path = os.path.join(temp_dir, "repo.tar.gz")
         extract_dir = os.path.join(temp_dir, "extracted")
         os.makedirs(extract_dir, exist_ok=True)
 
         github_download_started_at = time.monotonic()
         emit_progress_event("github_download", "started")
-        download_tarball(owner, repo, tarball_path)
+        download_tarball(owner, repo, tarball_path, ref=download_ref)
         emit_progress_event(
             "github_download",
             "completed",
@@ -731,13 +733,25 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
             # Upsert source
             cur.execute(
                 """
-                INSERT INTO sources (id, kind, identity, origin_url, created_at, updated_at)
-                VALUES (gen_random_uuid(), 'github_repo', %s, %s, NOW(), NOW())
+                INSERT INTO sources (
+                    id, kind, identity, origin_url, default_branch, commit_sha,
+                    indexed_at, created_at, updated_at
+                )
+                VALUES (gen_random_uuid(), 'github_repo', %s, %s, %s, %s, NOW(), NOW(), NOW())
                 ON CONFLICT (kind, identity) DO UPDATE
-                SET updated_at = NOW(), origin_url = %s
+                SET updated_at = NOW(), origin_url = %s,
+                    default_branch = %s, commit_sha = %s, indexed_at = NOW()
                 RETURNING id
                 """,
-                (identity, origin_url, origin_url),
+                (
+                    identity,
+                    origin_url,
+                    default_branch,
+                    commit_sha,
+                    origin_url,
+                    default_branch,
+                    commit_sha,
+                ),
             )
             source_row = cur.fetchone()
             source_id = source_row[0]

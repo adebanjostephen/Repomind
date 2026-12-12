@@ -31,6 +31,9 @@ export const sources = pgTable(
     identity: text("identity").notNull(),
     originUrl: text("origin_url").notNull(),
     ownerUserId: uuid("owner_user_id"),
+    defaultBranch: text("default_branch"),
+    commitSha: text("commit_sha"),
+    indexedAt: timestamp("indexed_at", { withTimezone: true, mode: "date" }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -107,6 +110,8 @@ export const chunks = pgTable(
     endLine: integer("end_line").notNull(),
     text: text("text").notNull(),
     embedding: vector("embedding", { dimensions: 1024 }).notNull(),
+    anchorLabel: text("anchor_label"),
+    anchorLine: integer("anchor_line"),
   },
   (table) => [
     index("chunks_source_id_idx").on(table.sourceId),
@@ -159,6 +164,8 @@ export const citations = pgTable("citations", {
   startLine: integer("start_line").notNull(),
   endLine: integer("end_line").notNull(),
   blockIndices: integer("block_indices").array(),
+  commitSha: text("commit_sha"),
+  symbol: text("symbol"),
 });
 
 export const askRateLimits = pgTable(
