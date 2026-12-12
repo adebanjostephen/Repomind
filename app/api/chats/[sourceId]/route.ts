@@ -8,6 +8,8 @@ type StoredCitation = {
   startLine: number;
   endLine: number;
   blockIndices?: number[] | null;
+  symbol?: string | null;
+  commitSha?: string | null;
 };
 
 type HistoryRow = {
@@ -44,7 +46,8 @@ export async function GET(
                    'path', c.path,
                    'startLine', c.start_line,
                    'endLine', c.end_line,
-                   'blockIndices', c.block_indices
+                   'blockIndices', c.block_indices,
+                   'commitSha', c.commit_sha
                  )
                ) FILTER (WHERE c.id IS NOT NULL),
                '[]'
@@ -70,6 +73,7 @@ export async function GET(
           startLine: citation.startLine,
           endLine: citation.endLine,
           blockIndices: citation.blockIndices ?? undefined,
+          commitSha: citation.commitSha,
         }),
       ),
     }));

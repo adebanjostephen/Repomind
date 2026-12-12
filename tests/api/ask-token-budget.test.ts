@@ -90,6 +90,8 @@ function configureRouteMocks() {
           kind: "github_repo",
           identity: "owner/repo",
           origin_url: "https://github.com/owner/repo",
+          default_branch: "main",
+          commit_sha: "abc123",
         },
       ],
     })
@@ -169,7 +171,12 @@ describe("POST /api/ask token budget", () => {
     expect(citationLine).toBeDefined();
 
     const citationData = JSON.parse(citationLine!.slice(2)) as Array<{
-      citations: Array<{ path: string; startLine: number; endLine: number }>;
+      citations: Array<{
+        path: string;
+        startLine: number;
+        endLine: number;
+        href: string;
+      }>;
     }>;
     const sentRanges = Array.from(
       latestStreamCall?.prompt.matchAll(
@@ -203,6 +210,9 @@ describe("POST /api/ask token budget", () => {
       "OLD STORED TURN SHOULD NOT BE INCLUDED",
     );
     expect(mocks.select).not.toHaveBeenCalled();
+    expect(citationData[0].citations[0].href).toBe(
+      "https://github.com/owner/repo/blob/abc123/src/file-0.ts#L1-L1",
+    );
   });
 
   it("sets the answer output ceiling and reserves estimated input plus output before Groq", async () => {

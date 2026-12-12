@@ -7,7 +7,10 @@ vi.mock("@/lib/db", () => ({ db: { execute: mocks.execute } }));
 
 import { GET } from "@/app/api/chats/[sourceId]/route";
 
-function rowsFor(sourceKind: "github_repo" | "upload") {
+function rowsFor(
+  sourceKind: "github_repo" | "upload",
+  commitSha: string | null = null,
+) {
   return [
     {
       id: "message-1",
@@ -23,6 +26,8 @@ function rowsFor(sourceKind: "github_repo" | "upload") {
           startLine: 10,
           endLine: 20,
           blockIndices: [2],
+          symbol: null,
+          commitSha,
         },
       ],
     },
@@ -56,6 +61,19 @@ describe("GET /api/chats/[sourceId]", () => {
       sourceKind: "github_repo",
       blockIndices: [2],
     });
+  });
+
+  it("links a reloaded citation to the saved commit", async () => {
+    mocks.execute.mockResolvedValue({
+      rows: rowsFor("github_repo", "abc123"),
+    });
+
+    const response = await getHistory();
+    const body = await response.json();
+
+    expect(body.messages[0].citations[0].href).toBe(
+      "https://github.com/owner/repo/blob/abc123/src/a.ts#L10-L20",
+    );
   });
 
   it("returns an in-app document link for uploads", async () => {

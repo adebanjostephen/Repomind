@@ -126,7 +126,7 @@ export async function POST(request: NextRequest) {
 
     // Check source existence
     const sourceResult = await db.execute(sql`
-      SELECT id, kind, identity, origin_url
+      SELECT id, kind, identity, origin_url, default_branch, commit_sha
       FROM sources
       WHERE id = ${sourceId}
       LIMIT 1
@@ -144,6 +144,8 @@ export async function POST(request: NextRequest) {
       kind: string;
       identity: string;
       origin_url: string;
+      default_branch: string | null;
+      commit_sha: string | null;
     };
 
     // Check if source has completed ingest
@@ -414,6 +416,7 @@ Cite only blocks that support the claim. Never invent block numbers.${repository
               startLine: range.startLine,
               endLine: range.endLine,
               blockIndices: range.blockIndices,
+              commitSha: source.commit_sha,
             })),
           );
         }
@@ -509,6 +512,8 @@ Cite only blocks that support the claim. Never invent block numbers.${repository
               startLine: range.startLine,
               endLine: range.endLine,
               blockIndices: range.blockIndices,
+              defaultBranch: source.default_branch,
+              commitSha: source.commit_sha,
             }),
           );
 
