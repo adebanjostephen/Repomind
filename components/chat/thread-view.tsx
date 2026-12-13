@@ -46,7 +46,7 @@ export function ThreadView({
     <MessageScrollerProvider autoScroll>
       <MessageScroller className="flex-1">
         <MessageScrollerViewport>
-          <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-5 px-4 py-6 md:px-10 lg:px-16">
+          <MessageScrollerContent className="mx-auto text-wrap w-full max-w-4xl px-4 py-6 md:px-10 lg:px-16">
             {messages.map((message) => {
               if (message.role === "user") {
                 return (
@@ -91,7 +91,10 @@ export function ThreadView({
                         </div>
                       ) : (
                         <>
-                          <AssistantMarkdown source={message.content} />
+                          <AssistantMarkdown
+                            source={message.content}
+                            citations={message.citations}
+                          />
                           {message.citations && message.citations.length > 0 ? (
                             <MessageFooter className="px-0">
                               <CitationRow
@@ -115,7 +118,10 @@ export function ThreadView({
                   <MessageContent>
                     {streamingContent ? (
                       <>
-                        <AssistantMarkdown source={streamingContent} />
+                        <AssistantMarkdown
+                          source={streamingContent}
+                          citations={streamingCitations}
+                        />
                         {streamingCitations.length > 0 ? (
                           <MessageFooter className="px-0">
                             <CitationRow

@@ -29,6 +29,27 @@
       "when": 1796488012051,
       "tag": "0003_ingest_rate_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796652437114,
+      "tag": "0004_shiny_the_hunter",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796944975075,
+      "tag": "0005_citation_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797105638984,
+      "tag": "0006_citation_snapshot",
+      "breakpoints": true
     }
   ]
 }

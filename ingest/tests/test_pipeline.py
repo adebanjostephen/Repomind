@@ -239,6 +239,70 @@ def test_chunk_text_empty_file():
     assert chunk_text("src/empty.ts", "") == []
 
 
+def test_chunk_text_records_markdown_heading_anchor():
+    content = "# Getting Started\n\nInstall it.\n" + "\n".join(
+        f"line {i}" for i in range(4, 90)
+    )
+    chunks = chunk_text("README.md", content)
+
+    assert chunks[0].anchor_label == "Getting Started"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_records_declaration_anchor():
+    content = "\n".join(
+        ["export function retry() {"] +
+        [f"  line {i};" for i in range(2, 85)] +
+        ["}"]
+    )
+    chunks = chunk_text("src/retry.ts", content)
+
+    assert chunks[0].anchor_label == "retry"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_prefers_a_nearby_blank_line_boundary():
+    content = "\n".join(
+        [f"line {i}" for i in range(1, 84)] + [""] + [f"tail {i}" for i in range(85, 100)]
+    )
+    chunks = chunk_text("src/example.ts", content)
+
+    assert chunks[0].end_line == 84
+
+
+def test_chunk_text_records_anonymous_declaration_anchor_as_trimmed_line():
+    content = "\n".join(
+        ["export default function () {"]
+        + [f"  line {i};" for i in range(2, 85)]
+        + ["}"]
+    )
+    chunks = chunk_text("src/anon.ts", content)
+
+    assert chunks[0].anchor_label == "export default function () {"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_records_generator_declaration_anchor():
+    content = "\n".join(
+        ["function* gen() {"] + [f"  line {i};" for i in range(2, 85)] + ["}"]
+    )
+    chunks = chunk_text("src/gen.ts", content)
+
+    assert chunks[0].anchor_label == "gen"
+    assert chunks[0].anchor_line == 1
+
+
+def test_chunk_text_caps_unnamed_declaration_anchor_label():
+    long_decl = "export default function (" + "very_long_parameter_name, " * 6 + ") {"
+    assert len(long_decl.strip()) > 120
+    content = "\n".join([long_decl] + [f"  line {i};" for i in range(2, 10)])
+    chunks = chunk_text("src/long.ts", content)
+
+    assert chunks[0].anchor_label == long_decl.strip()[:120]
+    assert chunks[0].anchor_line == 1
+    assert len(chunks[0].anchor_label) == 120
+
+
 def test_split_into_token_aware_batches_respects_token_cap():
     texts = [f"chunk {i} text" for i in range(20)]
     counts = [1000] * len(texts)
@@ -716,3 +780,66 @@ def test_process_upload_job_empty_text(monkeypatch):
     result = process_upload_job("job-empty-txt")
     assert result["status"] == "failed"
     assert "empty_file" in result["error"]
+
+
+def test_resolve_repo_snapshot_returns_branch_and_sha(monkeypatch):
+    from pipeline import resolve_repo_snapshot
+
+    captured = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    def fake_get(url, **kwargs):
+        captured.append((url, kwargs))
+        if url.endswith("/repos/octocat/Hello-World"):
+            return FakeResponse({"default_branch": "main"})
+        return FakeResponse({"sha": "abc123"})
+
+    monkeypatch.setattr("pipeline.requests.get", fake_get)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    assert resolve_repo_snapshot("octocat", "Hello-World") == ("main", "abc123")
+    assert captured[0][0] == "https://api.github.com/repos/octocat/Hello-World"
+    assert captured[1][0] == (
+        "https://api.github.com/repos/octocat/Hello-World/commits/main"
+    )
+
+
+def test_resolve_repo_snapshot_falls_back_to_head_on_api_error(monkeypatch):
+    from pipeline import resolve_repo_snapshot
+
+    class FakeForbidden:
+        status_code = 403
+
+    monkeypatch.setattr("pipeline.requests.get", lambda url, **kw: FakeForbidden())
+
+    assert resolve_repo_snapshot("owner", "repo") == ("HEAD", None)
+
+
+def test_download_tarball_uses_explicit_ref(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def iter_content(self, chunk_size=65536):
+            return [b"fake tarball data"]
+
+    def fake_get(url, **kwargs):
+        captured["url"] = url
+        return FakeResponse()
+
+    monkeypatch.setattr("pipeline.requests.get", fake_get)
+    dest = str(tmp_path / "repo.tar.gz")
+    download_tarball("octocat", "Hello-World", dest, ref="abc123")
+
+    assert captured["url"] == (
+        "https://codeload.github.com/octocat/Hello-World/tar.gz/abc123"
+    )

@@ -31,6 +31,9 @@ export const sources = pgTable(
     identity: text("identity").notNull(),
     originUrl: text("origin_url").notNull(),
     ownerUserId: uuid("owner_user_id"),
+    defaultBranch: text("default_branch"),
+    commitSha: text("commit_sha"),
+    indexedAt: timestamp("indexed_at", { withTimezone: true, mode: "date" }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -107,6 +110,8 @@ export const chunks = pgTable(
     endLine: integer("end_line").notNull(),
     text: text("text").notNull(),
     embedding: vector("embedding", { dimensions: 1024 }).notNull(),
+    anchorLabel: text("anchor_label"),
+    anchorLine: integer("anchor_line"),
   },
   (table) => [
     index("chunks_source_id_idx").on(table.sourceId),
@@ -158,6 +163,9 @@ export const citations = pgTable("citations", {
   path: text("path").notNull(),
   startLine: integer("start_line").notNull(),
   endLine: integer("end_line").notNull(),
+  blockIndices: integer("block_indices").array(),
+  commitSha: text("commit_sha"),
+  symbol: text("symbol"),
 });
 
 export const askRateLimits = pgTable(
@@ -171,6 +179,35 @@ export const askRateLimits = pgTable(
     count: integer("count").notNull(),
   },
   (table) => [primaryKey({ columns: [table.ip, table.windowStart] })],
+);
+
+export const askTokenReservations = pgTable(
+  "ask_token_reservations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    model: text("model").notNull(),
+    reservedTokens: integer("reserved_tokens").notNull(),
+    actualTokens: integer("actual_tokens"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" })
+      .notNull(),
+  },
+  (table) => [
+    check(
+      "ask_token_reservations_reserved_tokens_positive",
+      sql`${table.reservedTokens} > 0`,
+    ),
+    check(
+      "ask_token_reservations_actual_tokens_nonnegative",
+      sql`${table.actualTokens} IS NULL OR ${table.actualTokens} >= 0`,
+    ),
+    index("ask_token_reservations_model_expires_idx").on(
+      table.model,
+      table.expiresAt,
+    ),
+  ],
 );
 
 export const ingestRateLimits = pgTable(

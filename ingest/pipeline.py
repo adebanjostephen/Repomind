@@ -100,6 +100,8 @@ class CodeChunk:
     start_line: int
     end_line: int
     text: str
+    anchor_label: str | None = None
+    anchor_line: int | None = None
 
 
 class IngestError(Exception):
@@ -170,7 +172,51 @@ def parse_and_validate_github_url(raw_url: str) -> tuple[str, str, str]:
     return owner, repo, identity
 
 
-def download_tarball(owner: str, repo: str, destination_path: str) -> None:
+def resolve_repo_snapshot(owner: str, repo: str) -> tuple[str, str | None]:
+    """Resolve the default branch and its head commit SHA for a repository.
+
+    Returns ``("HEAD", None)`` on any failure so callers can fall back to
+    downloading an unpinned tarball.
+    """
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "RepoMind",
+    }
+    github_token = os.getenv("GITHUB_TOKEN")
+    if github_token:
+        headers["Authorization"] = f"Bearer {github_token}"
+
+    try:
+        repo_response = requests.get(
+            f"https://api.github.com/repos/{owner}/{repo}",
+            headers=headers,
+            timeout=10,
+        )
+        if repo_response.status_code != 200:
+            return ("HEAD", None)
+        branch = repo_response.json().get("default_branch")
+        if not isinstance(branch, str) or not branch:
+            return ("HEAD", None)
+
+        commit_response = requests.get(
+            f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}",
+            headers=headers,
+            timeout=10,
+        )
+        if commit_response.status_code != 200:
+            return ("HEAD", None)
+        sha = commit_response.json().get("sha")
+        if not isinstance(sha, str) or not sha:
+            return ("HEAD", None)
+    except (requests.RequestException, ValueError, AttributeError, TypeError):
+        return ("HEAD", None)
+
+    return (branch, sha)
+
+
+def download_tarball(
+    owner: str, repo: str, destination_path: str, ref: str = "HEAD"
+) -> None:
     """Download repository archive tarball from GitHub.
 
     GitHub's codeload service rejects ``Authorization: Bearer`` tokens for
@@ -178,7 +224,7 @@ def download_tarball(owner: str, repo: str, destination_path: str) -> None:
     first.  If the repo turns out to be private (404) and a GITHUB_TOKEN is
     available, we retry using the ``token`` auth scheme that codeload accepts.
     """
-    tarball_url = f"https://codeload.github.com/{owner}/{repo}/tar.gz/HEAD"
+    tarball_url = f"https://codeload.github.com/{owner}/{repo}/tar.gz/{ref}"
     base_headers = {"User-Agent": "RepoMind"}
     github_token = os.getenv("GITHUB_TOKEN")
 
@@ -296,6 +342,121 @@ def is_ignored_path(relative_path: str) -> bool:
     return False
 
 
+_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+_MODIFIER_RE = re.compile(
+    r"^(?:(?:export|pub(?:lic)?|protected|private|static|async|final|default|abstract|"
+    r"internal|extern|sealed|partial|inline|constexpr|friend|virtual|override)\s+)+"
+)
+_DECLARATION_KEYWORD_RE = re.compile(
+    r"^(?:function\b\*?|class|interface|struct|enum|type|trait|impl|mod|def|fn|func|sub|routine|"
+    r"module|namespace|const|let|var|val)\b"
+)
+_DECLARATION_RE = re.compile(
+    r"^(?:(?:export|pub(?:lic)?|protected|private|static|async|final|default|abstract|"
+    r"internal|extern|sealed|partial|inline|const|constexpr|friend|virtual|override)\s+)*"
+    r"(?:function\*?|class|interface|struct|enum|type|trait|impl|mod|def|fn|func|sub|routine|"
+    r"module|namespace)\s+([A-Za-z_][A-Za-z0-9_$-]*)\b"
+)
+_CONST_DECL_RE = re.compile(
+    r"^(?:(?:export|pub(?:lic)?|protected|private|static|async|final|default|abstract|"
+    r"internal|extern|sealed|partial|inline|constexpr|friend|virtual|override)\s+)*"
+    r"(?:const|let|var|val)\s+([A-Za-z_][A-Za-z0-9_$-]*)\b"
+)
+
+
+def _is_blank_line(line: str) -> bool:
+    return line.strip() == ""
+
+
+def _is_markdown_heading_line(line: str) -> bool:
+    return _HEADING_RE.match(line.rstrip("\r\n")) is not None
+
+
+def _is_top_level_declaration_line(line: str) -> bool:
+    if line[:1].isspace():
+        return False
+    stripped = line.strip()
+    if not stripped or stripped.startswith(("#", "//", "/*", "*", "<!--", "--")):
+        return False
+    candidate = _MODIFIER_RE.sub("", stripped)
+    return bool(_DECLARATION_KEYWORD_RE.match(candidate))
+
+
+def _is_boundary_line(line: str) -> bool:
+    return (
+        _is_blank_line(line)
+        or _is_markdown_heading_line(line)
+        or _is_top_level_declaration_line(line)
+    )
+
+
+def _line_anchor(line: str) -> tuple[str, int] | None:
+    stripped = line.rstrip("\r\n")
+    heading = _HEADING_RE.match(stripped)
+    if heading:
+        label = heading.group(2).strip()
+        return (label[:120], 1) if label else None
+
+    if not _is_top_level_declaration_line(line):
+        return None
+
+    declaration = stripped.strip()
+    decl_match = _DECLARATION_RE.match(declaration) or _CONST_DECL_RE.match(declaration)
+    if decl_match:
+        return decl_match.group(1)[:120], 1
+    return declaration[:120], 1
+
+
+def _nearest_preceding_anchor(
+    anchor_points: list[tuple[int, str] | None], start_idx: int
+) -> tuple[str | None, int | None]:
+    point = anchor_points[start_idx] if 0 <= start_idx < len(anchor_points) else None
+    if point is None:
+        return None, None
+    line_index, label = point
+    return label, line_index + 1
+
+
+def _choose_boundary_end_index(lines: list[str], proposed_end_idx: int) -> int:
+    total_lines = len(lines)
+    proposed_end_idx = max(0, min(proposed_end_idx, total_lines))
+    window_start = max(0, proposed_end_idx - 5)
+    window_end = min(total_lines, proposed_end_idx + 5)
+    best_idx: int | None = None
+    best_rank = 99
+    best_distance = 99
+
+    for idx in range(window_start, window_end + 1):
+        if idx <= 0 or idx > total_lines:
+            continue
+        line = lines[idx - 1]
+        if _is_blank_line(line):
+            rank = 0
+        elif _is_markdown_heading_line(line) or _is_top_level_declaration_line(line):
+            rank = 1
+        else:
+            continue
+        distance = abs(idx - proposed_end_idx)
+        # Prefer boundary type (blank line, then heading/declaration), then closest index.
+        if rank < best_rank or (rank == best_rank and distance < best_distance):
+            best_idx = idx
+            best_rank = rank
+            best_distance = distance
+
+    return proposed_end_idx if best_idx is None else best_idx
+
+
+def _advance_start_to_boundary(lines: list[str], start_idx: int, max_idx: int) -> int:
+    """Move start forward to a natural boundary without going backwards."""
+    if start_idx <= 0 or start_idx >= len(lines):
+        return start_idx
+    limit = min(max_idx, len(lines) - 1)
+    idx = start_idx
+    while idx <= limit and not _is_boundary_line(lines[idx]):
+        idx += 1
+    return idx if idx <= limit else start_idx
+
+
 def _process_file(full_path: str, root_dir: str) -> tuple[str, list[CodeChunk]] | None:
     """Process a single file: read and chunk. Returns (rel_path, chunks) or None."""
     rel_path = os.path.relpath(full_path, root_dir)
@@ -320,34 +481,75 @@ def _process_file(full_path: str, root_dir: str) -> tuple[str, list[CodeChunk]] 
     return (rel_path, file_chunks)
 
 
-def chunk_text(file_path: str, content: str) -> list[CodeChunk]:
+def chunk_text(
+    file_path: str, content: str, prefer_boundaries: bool = True
+) -> list[CodeChunk]:
     """Split file content into line windows (80 lines, 10 line overlap)."""
     lines = content.splitlines(keepends=True)
     total_lines = len(lines)
     if total_lines == 0:
         return []
 
+    anchor_points: list[tuple[int, str] | None] | None = None
+    if prefer_boundaries:
+        anchor_points = [None] * total_lines
+        current: tuple[int, str] | None = None
+        for idx, line in enumerate(lines):
+            anchor = _line_anchor(line)
+            if anchor is not None:
+                label, _ = anchor
+                current = (idx, label)
+            anchor_points[idx] = current
+
     chunks: list[CodeChunk] = []
     start_idx = 0
 
     while start_idx < total_lines:
-        end_idx = min(start_idx + CHUNK_WINDOW_LINES, total_lines)
+        proposed_end_idx = min(start_idx + CHUNK_WINDOW_LINES, total_lines)
+        if prefer_boundaries and proposed_end_idx < total_lines:
+            end_idx = _choose_boundary_end_index(lines, proposed_end_idx)
+            if end_idx <= start_idx:
+                end_idx = proposed_end_idx
+        else:
+            end_idx = proposed_end_idx
+
         chunk_lines = lines[start_idx:end_idx]
         chunk_text_content = "".join(chunk_lines).strip()
 
         if chunk_text_content:
+            anchor_label: str | None = None
+            anchor_line: int | None = None
+            if anchor_points is not None:
+                anchor_label, anchor_line = _nearest_preceding_anchor(
+                    anchor_points, start_idx
+                )
             chunks.append(
                 CodeChunk(
                     path=file_path.replace("\\", "/"),
                     start_line=start_idx + 1,
                     end_line=end_idx,
                     text=chunk_text_content,
+                    anchor_label=anchor_label,
+                    anchor_line=anchor_line,
                 )
             )
 
         if end_idx == total_lines:
             break
-        start_idx += CHUNK_STEP_LINES
+
+        next_start_idx = end_idx - CHUNK_OVERLAP_LINES
+        if next_start_idx <= start_idx:
+            next_start_idx = start_idx + 1
+
+        if prefer_boundaries:
+            # Move forward to nearest blank/heading/declaration boundary, never backward.
+            next_start_idx = _advance_start_to_boundary(
+                lines, next_start_idx, end_idx - 1
+            )
+            if next_start_idx <= start_idx:
+                next_start_idx = min(start_idx + 1, total_lines)
+
+        start_idx = next_start_idx
 
     return chunks
 
@@ -402,7 +604,7 @@ def extract_pdf_chunks(filename: str, pdf_bytes: bytes) -> list[CodeChunk]:
 
         has_any_text = True
         page_path = f"{filename} (Page {page_idx})"
-        page_chunks = chunk_text(page_path, page_text)
+        page_chunks = chunk_text(page_path, page_text, prefer_boundaries=False)
         all_chunks.extend(page_chunks)
 
     if not has_any_text or not all_chunks:
@@ -635,14 +837,16 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
         owner, repo, identity = parse_and_validate_github_url(repo_url)
         origin_url = f"https://github.com/{owner}/{repo}"
 
-        # Step 2: Download tarball
+        # Step 2: Resolve snapshot and download tarball
+        default_branch, commit_sha = resolve_repo_snapshot(owner, repo)
+        download_ref = commit_sha or default_branch or "HEAD"
         tarball_path = os.path.join(temp_dir, "repo.tar.gz")
         extract_dir = os.path.join(temp_dir, "extracted")
         os.makedirs(extract_dir, exist_ok=True)
 
         github_download_started_at = time.monotonic()
         emit_progress_event("github_download", "started")
-        download_tarball(owner, repo, tarball_path)
+        download_tarball(owner, repo, tarball_path, ref=download_ref)
         emit_progress_event(
             "github_download",
             "completed",
@@ -687,13 +891,25 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
             # Upsert source
             cur.execute(
                 """
-                INSERT INTO sources (id, kind, identity, origin_url, created_at, updated_at)
-                VALUES (gen_random_uuid(), 'github_repo', %s, %s, NOW(), NOW())
+                INSERT INTO sources (
+                    id, kind, identity, origin_url, default_branch, commit_sha,
+                    indexed_at, created_at, updated_at
+                )
+                VALUES (gen_random_uuid(), 'github_repo', %s, %s, %s, %s, NOW(), NOW(), NOW())
                 ON CONFLICT (kind, identity) DO UPDATE
-                SET updated_at = NOW(), origin_url = %s
+                SET updated_at = NOW(), origin_url = %s,
+                    default_branch = %s, commit_sha = %s, indexed_at = NOW()
                 RETURNING id
                 """,
-                (identity, origin_url, origin_url),
+                (
+                    identity,
+                    origin_url,
+                    default_branch,
+                    commit_sha,
+                    origin_url,
+                    default_branch,
+                    commit_sha,
+                ),
             )
             source_row = cur.fetchone()
             source_id = source_row[0]
@@ -727,6 +943,8 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
                         chunk.path,
                         chunk.start_line,
                         chunk.end_line,
+                        chunk.anchor_label,
+                        chunk.anchor_line,
                         chunk.text,
                         emb,
                     )
@@ -734,8 +952,11 @@ def process_ingest_job(job_id: str) -> dict[str, Any]:
 
             cur.executemany(
                 """
-                INSERT INTO chunks (id, source_id, job_id, path, start_line, end_line, text, embedding)
-                VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO chunks (
+                    id, source_id, job_id, path, start_line, end_line,
+                    anchor_label, anchor_line, text, embedding
+                )
+                VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 chunk_records,
             )
@@ -879,7 +1100,7 @@ def process_upload_job(job_id: str) -> dict[str, Any]:
             if not text_content or not text_content.strip():
                 raise IngestError("empty_file", "Uploaded file contains no text.")
 
-            chunks = chunk_text(filename, text_content)
+            chunks = chunk_text(filename, text_content, prefer_boundaries=False)
 
         if not chunks:
             raise IngestError(
